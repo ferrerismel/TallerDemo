@@ -1,0 +1,6 @@
+{
+  "name": "AutoWorkshop Pro",
+  "description": "Aplicación corporativa de gestión integral para talleres de vehículos multiservicios: órdenes de trabajo, agenda, clientes, vehículos, inventario, presupuestos, facturación e informes.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
