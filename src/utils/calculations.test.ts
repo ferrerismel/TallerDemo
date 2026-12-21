@@ -9,6 +9,12 @@ import {
   getLowStockProducts,
   stageToDefaultStatus,
   statusToDefaultStage,
+  canMechanicSetStatus,
+  isOrderAssignedToMechanic,
+  getOrdersForMechanic,
+  getOrderEstimatedHours,
+  getOrderLoggedHours,
+  calculateMechanicPortalStats,
 } from './calculations';
 import { createSeedDataset } from '../data/seed';
 
@@ -106,4 +112,60 @@ test('stage/status mapping stays bidirectional', () => {
   assert.equal(statusToDefaultStage('En diagnóstico'), 'Diagnóstico');
   assert.equal(stageToDefaultStatus('Control de calidad'), 'En reparación');
   assert.equal(stageToDefaultStatus('Entrega'), 'Entregada');
+});
+
+test('mechanic portal restricts visibility to assigned or collaborating orders and enforces status permissions', () => {
+  const ds = createSeedDataset(new Date('2026-12-20T12:00:00Z'));
+  // Every one of the 8 mechanics has assigned orders in the demo dataset
+  for (const m of ds.mechanics) {
+    const orders = getOrdersForMechanic(ds.workOrders, m.id);
+    assert.ok(orders.length > 0, `Mechanic ${m.id} should have assigned orders`);
+    for (const o of orders) {
+      assert.equal(isOrderAssignedToMechanic(o, m.id), true);
+    }
+  }
+
+  // Multi-mechanic order appears for both lead and participant
+  const multi = ds.workOrders.find((o) => o.mecanicosParticipantes.length > 1);
+  assert.ok(multi);
+  const leadId = multi.mecanicoId;
+  const secondId = multi.mecanicosParticipantes.find((id) => id !== leadId)!;
+  assert.ok(getOrdersForMechanic(ds.workOrders, leadId).some((o) => o.id === multi.id));
+  assert.ok(getOrdersForMechanic(ds.workOrders, secondId).some((o) => o.id === multi.id));
+
+  // After reassigning away from leadId, it disappears from leadId
+  const reassigned = ds.workOrders.map((o) =>
+    o.id === multi.id ? { ...o, mecanicoId: secondId, mecanicosParticipantes: [secondId] } : o
+  );
+  assert.equal(getOrdersForMechanic(reassigned, leadId).some((o) => o.id === multi.id), false);
+  assert.equal(getOrdersForMechanic(reassigned, secondId).some((o) => o.id === multi.id), true);
+
+  // Operational permissions block Entregada & Cancelada
+  assert.equal(canMechanicSetStatus('En diagnóstico'), true);
+  assert.equal(canMechanicSetStatus('Presupuesto pendiente'), true);
+  assert.equal(canMechanicSetStatus('En reparación'), true);
+  assert.equal(canMechanicSetStatus('Terminada'), true);
+  assert.equal(canMechanicSetStatus('Entregada'), false);
+  assert.equal(canMechanicSetStatus('Cancelada'), false);
+});
+
+test('mechanic portal stats and hours helpers calculate accurately', () => {
+  const ds = createSeedDataset(new Date('2026-12-20T12:00:00Z'));
+  const m = ds.mechanics[0];
+  const stats = calculateMechanicPortalStats(m, ds.workOrders);
+  assert.equal(stats.pendientes + stats.enCurso + stats.terminadas, stats.asignadas);
+
+  const sample = ds.workOrders[0];
+  const expectedTaskHours = Math.round(sample.tareas.reduce((s, t) => s + t.horas, 0) * 100) / 100;
+  assert.equal(getOrderEstimatedHours(sample), expectedTaskHours > 0 ? expectedTaskHours : 1.5);
+  assert.equal(getOrderLoggedHours(sample), 0);
+  assert.equal(
+    getOrderLoggedHours({
+      registrosTiempo: [
+        { id: '1', mecanicoId: m.id, mecanicoNombre: m.nombre, horas: 1.5, descripcion: 'Diag', fecha: '2026-12-20' },
+        { id: '2', mecanicoId: m.id, mecanicoNombre: m.nombre, horas: 0.75, descripcion: 'Fix', fecha: '2026-12-20' },
+      ],
+    }),
+    2.25
+  );
 });

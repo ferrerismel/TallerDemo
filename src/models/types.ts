@@ -204,13 +204,41 @@ export interface WorkOrderExternalService {
   costo: number;
 }
 
+export interface PartRestockRequest {
+  id: string;
+  productId?: string;
+  sku?: string;
+  descripcion: string;
+  cantidad: number;
+  notas?: string;
+  fecha: string;
+  mecanicoId: string;
+  mecanicoNombre: string;
+  estado: 'Pendiente' | 'Solicitada' | 'Recibida';
+}
+
+export interface MechanicTimeLog {
+  id: string;
+  mecanicoId: string;
+  mecanicoNombre: string;
+  horas: number;
+  descripcion: string;
+  fecha: string;
+}
+
 export interface WorkOrderTimelineEvent {
   id: string;
   fecha: string;
   titulo: string;
   descripcion: string;
   usuario: string;
-  tipo: 'estado' | 'diagnostico' | 'reparacion' | 'presupuesto' | 'factura' | 'nota';
+  tipo: 'estado' | 'diagnostico' | 'reparacion' | 'presupuesto' | 'factura' | 'nota' | 'asignacion' | 'calidad';
+  ordenNumero?: string;
+  accion?: string;
+  estadoAnterior?: WorkOrderStatus;
+  estadoNuevo?: WorkOrderStatus;
+  mecanicoId?: string;
+  observacion?: string;
 }
 
 export interface WorkOrder {
@@ -227,6 +255,7 @@ export interface WorkOrder {
   estado: WorkOrderStatus;
   etapaActual: WorkflowStage;
   especialidadPrincipal: Specialty;
+  tiempoEstimadoHoras?: number;
 
   // Recepción
   kilometraje: number;
@@ -246,6 +275,9 @@ export interface WorkOrder {
   tareas: WorkOrderTask[];
   repuestos: WorkOrderPart[];
   serviciosExternos: WorkOrderExternalService[];
+  solicitudesReposicion?: PartRestockRequest[];
+  registrosTiempo?: MechanicTimeLog[];
+  notasControlCalidad?: string;
 
   // Costos
   descuentoPorcentaje: number;

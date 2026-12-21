@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { Pencil, Mail, Phone } from 'lucide-react';
+import { Pencil, Mail, Phone, ExternalLink } from 'lucide-react';
 import { useWorkshopStore } from '../store/useWorkshopStore';
 import { useI18n } from '../i18n/useI18n';
 import { calculateMechanicPerformance } from '../utils/calculations';
@@ -28,6 +28,7 @@ export function MechanicsPage() {
   const mechanics = useWorkshopStore((s) => s.mechanics);
   const workOrders = useWorkshopStore((s) => s.workOrders);
   const updateMechanic = useWorkshopStore((s) => s.updateMechanic);
+  const loginAsMechanic = useWorkshopStore((s) => s.loginAsMechanic);
 
   const { t, money, tAvailability, tLevel, tSpecialty } = useI18n();
 
@@ -110,6 +111,17 @@ export function MechanicsPage() {
               </option>
             ))}
           </Select>
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => {
+              window.history.pushState({}, '', '/mecanicos');
+              window.dispatchEvent(new PopStateEvent('popstate'));
+            }}
+          >
+            <ExternalLink className="h-4 w-4" />
+            {t.mechanicPortal.openPortal}
+          </Button>
         </div>
       </div>
 
@@ -206,6 +218,20 @@ export function MechanicsPage() {
                     {m.telefono}
                   </p>
                 </div>
+
+                <Button
+                  variant="outline"
+                  size="sm"
+                  className="w-full"
+                  onClick={() => {
+                    loginAsMechanic(m.id);
+                    window.history.pushState({}, '', '/mecanicos');
+                    window.dispatchEvent(new PopStateEvent('popstate'));
+                  }}
+                >
+                  <ExternalLink className="h-3.5 w-3.5" />
+                  {t.mechanicPortal.loginAs}
+                </Button>
                 </div>
               </CardContent>
             </Card>

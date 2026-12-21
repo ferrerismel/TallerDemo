@@ -1,3 +1,4 @@
+import * as React from 'react';
 import { Toaster } from 'sonner';
 import { AppLayout } from './components/layout/AppLayout';
 import { useWorkshopStore } from './store/useWorkshopStore';
@@ -14,9 +15,46 @@ import { QuotesPage } from './modules/QuotesPage';
 import { InvoicesPage } from './modules/InvoicesPage';
 import { ReportsPage } from './modules/ReportsPage';
 import { SettingsPage } from './modules/SettingsPage';
+import { MechanicPortalPage } from './modules/mechanic-portal/MechanicPortalPage';
+
+export function navigateToPath(path: string) {
+  if (typeof window === 'undefined') return;
+  if (window.location.pathname !== path) {
+    window.history.pushState({}, '', path);
+    window.dispatchEvent(new PopStateEvent('popstate'));
+  }
+}
+
+function isMechanicPortalPath(pathname: string): boolean {
+  const normalized = pathname.replace(/\/+$/, '') || '/';
+  return normalized === '/mecanicos';
+}
 
 export default function App() {
   const route = useWorkshopStore((s) => s.route);
+  const idioma = useWorkshopStore((s) => s.config.idioma);
+  const [pathname, setPathname] = React.useState<string>(() =>
+    typeof window !== 'undefined' ? window.location.pathname : '/'
+  );
+
+  React.useEffect(() => {
+    const onPop = () => setPathname(window.location.pathname);
+    window.addEventListener('popstate', onPop);
+    return () => window.removeEventListener('popstate', onPop);
+  }, []);
+
+  React.useEffect(() => {
+    document.documentElement.lang = idioma;
+  }, [idioma]);
+
+  if (isMechanicPortalPath(pathname)) {
+    return (
+      <>
+        <MechanicPortalPage onExitToAdmin={() => navigateToPath('/')} />
+        <Toaster position="bottom-right" richColors closeButton />
+      </>
+    );
+  }
 
   const renderPage = () => {
     switch (route) {

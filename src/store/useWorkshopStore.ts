@@ -8,7 +8,9 @@ import type {
   Invoice,
   LanguageCode,
   Mechanic,
+  MechanicTimeLog,
   NotificationItem,
+  PartRestockRequest,
   PaymentRecord,
   Product,
   Quote,
@@ -21,6 +23,7 @@ import type {
   WorkOrderPart,
   WorkOrderStatus,
   WorkOrderTask,
+  WorkOrderTimelineEvent,
   WorkflowStage,
   WorkshopConfig,
   WorkshopDataset,
@@ -29,11 +32,32 @@ import { workshopRepository } from '../repositories/storage';
 import { createSeedDataset } from '../data/seed';
 import {
   calculateDocumentTotals,
+  canMechanicSetStatus,
   deriveInvoiceStatus,
+  isOrderAssignedToMechanic,
   stageToDefaultStatus,
   statusToDefaultStage,
 } from '../utils/calculations';
 import { toInputDate } from '../utils/format';
+
+const MECHANIC_SESSION_KEY = 'autoworkshop_pro_mechanic_session_v1';
+
+function loadMechanicSessionId(): string | null {
+  try {
+    return window.localStorage.getItem(MECHANIC_SESSION_KEY);
+  } catch {
+    return null;
+  }
+}
+
+function saveMechanicSessionId(id: string | null) {
+  try {
+    if (id) window.localStorage.setItem(MECHANIC_SESSION_KEY, id);
+    else window.localStorage.removeItem(MECHANIC_SESSION_KEY);
+  } catch {
+    // Ignore storage errors
+  }
+}
 
 function uid(prefix: string): string {
   return `${prefix}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
@@ -50,10 +74,17 @@ interface WorkshopState extends WorkshopDataset {
   selectedClientId: string | null;
   selectedVehicleId: string | null;
   mobileSidebarOpen: boolean;
+  activeMechanicId: string | null;
+  portalOrderId: string | null;
 
   // Navigation
   navigate: (route: RouteKey, targetId?: string) => void;
   setMobileSidebarOpen: (open: boolean) => void;
+
+  // Mechanic portal session
+  loginAsMechanic: (mechanicId: string) => void;
+  logoutMechanic: () => void;
+  setPortalOrderId: (orderId: string | null) => void;
 
   // Config & Language
   setLanguage: (lang: LanguageCode) => void;
@@ -114,6 +145,12 @@ interface WorkshopState extends WorkshopDataset {
     accesoriosEntregados?: string[];
   }) => WorkOrder;
   updateWorkOrder: (id: string, partial: Partial<Omit<WorkOrder, 'id' | 'numero'>>) => void;
+  reassignWorkOrderMechanics: (
+    orderId: string,
+    leadMechanicId: string,
+    participantIds: string[],
+    observacion?: string
+  ) => void;
   setWorkOrderStatus: (id: string, status: WorkOrderStatus) => void;
   setWorkOrderStage: (id: string, stage: WorkflowStage) => void;
   addWorkOrderTask: (orderId: string, task: Omit<WorkOrderTask, 'id'>) => void;
@@ -125,6 +162,57 @@ interface WorkshopState extends WorkshopDataset {
   removeWorkOrderExternal: (orderId: string, extId: string) => void;
   addWorkOrderNote: (orderId: string, nota: string) => void;
   deleteWorkOrder: (id: string) => void;
+  updateRestockRequestStatus: (
+    orderId: string,
+    requestId: string,
+    estado: PartRestockRequest['estado']
+  ) => void;
+
+  // Mechanic portal operational actions (scoped to assigned orders, never admin operations)
+  mechanicUpdateOrderStatus: (
+    orderId: string,
+    mechanicId: string,
+    nextStatus: WorkOrderStatus,
+    opts?: { stage?: WorkflowStage; observacion?: string; accion?: string }
+  ) => boolean;
+  mechanicAddObservation: (orderId: string, mechanicId: string, observacion: string) => boolean;
+  mechanicSaveDiagnosis: (
+    orderId: string,
+    mechanicId: string,
+    data: { sintomas?: string; diagnosticoTecnico?: string; recomendaciones?: string; averias?: string[] },
+    observacion?: string
+  ) => boolean;
+  mechanicAddTask: (
+    orderId: string,
+    mechanicId: string,
+    descripcion: string,
+    horas: number,
+    completada?: boolean
+  ) => boolean;
+  mechanicToggleTask: (orderId: string, mechanicId: string, taskId: string) => boolean;
+  mechanicAddPart: (
+    orderId: string,
+    mechanicId: string,
+    productId: string,
+    cantidad: number
+  ) => boolean;
+  mechanicRequestRestock: (
+    orderId: string,
+    mechanicId: string,
+    params: { productId?: string; descripcion: string; cantidad: number; notas?: string }
+  ) => boolean;
+  mechanicLogTime: (
+    orderId: string,
+    mechanicId: string,
+    horas: number,
+    descripcion: string
+  ) => boolean;
+  mechanicSaveQualityNotes: (
+    orderId: string,
+    mechanicId: string,
+    notas: string,
+    markReady?: boolean
+  ) => boolean;
 
   // Appointments
   addAppointment: (data: Omit<Appointment, 'id'>) => Appointment;
@@ -182,6 +270,11 @@ export const useWorkshopStore = create<WorkshopState>((set, get) => ({
   selectedClientId: null,
   selectedVehicleId: null,
   mobileSidebarOpen: false,
+  activeMechanicId: (() => {
+    const saved = loadMechanicSessionId();
+    return saved && initialDataset.mechanics.some((m) => m.id === saved) ? saved : null;
+  })(),
+  portalOrderId: null,
 
   navigate: (route, targetId) => {
     set((s) => ({
@@ -194,6 +287,25 @@ export const useWorkshopStore = create<WorkshopState>((set, get) => ({
   },
 
   setMobileSidebarOpen: (open) => set({ mobileSidebarOpen: open }),
+
+  loginAsMechanic: (mechanicId) => {
+    const mech = get().mechanics.find((m) => m.id === mechanicId);
+    if (!mech) return;
+    saveMechanicSessionId(mechanicId);
+    set({ activeMechanicId: mechanicId, portalOrderId: null });
+    toast.success(
+      get().config.idioma === 'en'
+        ? `Signed in as ${mech.nombre} ${mech.apellidos}`
+        : `Sesión iniciada como ${mech.nombre} ${mech.apellidos}`
+    );
+  },
+
+  logoutMechanic: () => {
+    saveMechanicSessionId(null);
+    set({ activeMechanicId: null, portalOrderId: null });
+  },
+
+  setPortalOrderId: (orderId) => set({ portalOrderId: orderId }),
 
   setLanguage: (lang) => {
     set((s) => {
@@ -230,8 +342,8 @@ export const useWorkshopStore = create<WorkshopState>((set, get) => ({
 
   resetDemoData: () => {
     workshopRepository.clear();
+    saveMechanicSessionId(null);
     const fresh = createSeedDataset();
-    // Preserve current UI language if user already switched it? Spec says restore original data.
     workshopRepository.save(fresh);
     if (typeof document !== 'undefined') {
       document.documentElement.lang = fresh.config.idioma;
@@ -243,6 +355,8 @@ export const useWorkshopStore = create<WorkshopState>((set, get) => ({
       selectedClientId: null,
       selectedVehicleId: null,
       mobileSidebarOpen: false,
+      activeMechanicId: null,
+      portalOrderId: null,
     });
     toast.success(
       fresh.config.idioma === 'en'
@@ -526,13 +640,89 @@ export const useWorkshopStore = create<WorkshopState>((set, get) => ({
     toast.success(get().config.idioma === 'en' ? 'Work order updated' : 'Orden actualizada');
   },
 
+  reassignWorkOrderMechanics: (orderId, leadMechanicId, participantIds, observacion) => {
+    const state = get();
+    const lang = state.config.idioma;
+    const order = state.workOrders.find((o) => o.id === orderId);
+    if (!order) return;
+
+    const lead = state.mechanics.find((m) => m.id === leadMechanicId);
+    if (!lead) return;
+    const prevLead = state.mechanics.find((m) => m.id === order.mecanicoId);
+    const cleanParticipants = Array.from(new Set([leadMechanicId, ...participantIds.filter((id) => state.mechanics.some((m) => m.id === id))]));
+    const participantNames = cleanParticipants
+      .map((id) => state.mechanics.find((m) => m.id === id))
+      .filter(Boolean)
+      .map((m) => `${m!.nombre} ${m!.apellidos}`)
+      .join(', ');
+
+    const event: WorkOrderTimelineEvent = {
+      id: uid('ev'),
+      fecha: nowIsoDateTime(),
+      titulo: lang === 'en' ? 'Mechanic assignment updated' : 'Asignación de mecánicos actualizada',
+      descripcion:
+        lang === 'en'
+          ? `Lead: ${prevLead ? `${prevLead.nombre} ${prevLead.apellidos}` : '—'} → ${lead.nombre} ${lead.apellidos}. Team: ${participantNames}.`
+          : `Responsable: ${prevLead ? `${prevLead.nombre} ${prevLead.apellidos}` : '—'} → ${lead.nombre} ${lead.apellidos}. Equipo: ${participantNames}.`,
+      usuario: 'Miguel Vargas',
+      tipo: 'asignacion',
+      ordenNumero: order.numero,
+      accion: lang === 'en' ? 'Assignment updated' : 'Reasignación',
+      estadoAnterior: order.estado,
+      estadoNuevo: order.estado,
+      mecanicoId: lead.id,
+      observacion: observacion?.trim() || undefined,
+    };
+
+    const notifications: NotificationItem[] =
+      order.mecanicoId !== lead.id
+        ? [
+            {
+              id: uid('not'),
+              titulo:
+                lang === 'en'
+                  ? `Order ${order.numero} reassigned`
+                  : `Orden ${order.numero} reasignada`,
+              mensaje:
+                lang === 'en'
+                  ? `Assigned to ${lead.nombre} ${lead.apellidos}.`
+                  : `Asignada a ${lead.nombre} ${lead.apellidos}.`,
+              fecha: nowIsoDateTime(),
+              leida: false,
+              tipo: 'info',
+              route: 'orden-detalle',
+              targetId: order.id,
+            },
+            ...state.notifications,
+          ]
+        : state.notifications;
+
+    set((s) => {
+      const workOrders = s.workOrders.map((o) =>
+        o.id === orderId
+          ? {
+              ...o,
+              mecanicoId: leadMechanicId,
+              mecanicosParticipantes: cleanParticipants,
+              timeline: [event, ...o.timeline],
+            }
+          : o
+      );
+      persist({ ...s, workOrders, notifications });
+      return { workOrders, notifications };
+    });
+    toast.success(
+      lang === 'en' ? 'Mechanic assignment saved' : 'Asignación de mecánicos actualizada'
+    );
+  },
+
   setWorkOrderStatus: (id, status) => {
     const lang = get().config.idioma;
     set((s) => {
       const workOrders = s.workOrders.map((o) => {
         if (o.id !== id) return o;
         const etapaActual = statusToDefaultStage(status);
-        const event = {
+        const event: WorkOrderTimelineEvent = {
           id: uid('ev'),
           fecha: nowIsoDateTime(),
           titulo: lang === 'en' ? `Status changed to ${status}` : `Estado cambiado a ${status}`,
@@ -541,7 +731,11 @@ export const useWorkshopStore = create<WorkshopState>((set, get) => ({
               ? `Workflow stage updated to ${etapaActual}.`
               : `Etapa del flujo actualizada a ${etapaActual}.`,
           usuario: 'Miguel Vargas',
-          tipo: 'estado' as const,
+          tipo: 'estado',
+          ordenNumero: o.numero,
+          accion: lang === 'en' ? 'Status update' : 'Cambio de estado',
+          estadoAnterior: o.estado,
+          estadoNuevo: status,
         };
         return {
           ...o,
@@ -757,9 +951,555 @@ export const useWorkshopStore = create<WorkshopState>((set, get) => ({
     set((s) => {
       const workOrders = s.workOrders.filter((o) => o.id !== id);
       persist({ ...s, workOrders });
-      return { workOrders, selectedOrderId: s.selectedOrderId === id ? null : s.selectedOrderId };
+      return {
+        workOrders,
+        selectedOrderId: s.selectedOrderId === id ? null : s.selectedOrderId,
+        portalOrderId: s.portalOrderId === id ? null : s.portalOrderId,
+      };
     });
     toast.success(get().config.idioma === 'en' ? 'Work order deleted' : 'Orden eliminada');
+  },
+
+  updateRestockRequestStatus: (orderId, requestId, estado) => {
+    set((s) => {
+      const workOrders = s.workOrders.map((o) =>
+        o.id === orderId
+          ? {
+              ...o,
+              solicitudesReposicion: (o.solicitudesReposicion ?? []).map((r) =>
+                r.id === requestId ? { ...r, estado } : r
+              ),
+            }
+          : o
+      );
+      persist({ ...s, workOrders });
+      return { workOrders };
+    });
+    toast.success(
+      get().config.idioma === 'en' ? 'Restock request updated' : 'Solicitud de reposición actualizada'
+    );
+  },
+
+  mechanicUpdateOrderStatus: (orderId, mechanicId, nextStatus, opts) => {
+    const state = get();
+    const lang = state.config.idioma;
+    const order = state.workOrders.find((o) => o.id === orderId);
+    const mech = state.mechanics.find((m) => m.id === mechanicId);
+    if (!order || !mech) return false;
+    if (!isOrderAssignedToMechanic(order, mechanicId)) {
+      toast.error(lang === 'en' ? 'Not assigned to this order' : 'No tienes acceso a esta orden');
+      return false;
+    }
+    if (!canMechanicSetStatus(nextStatus)) {
+      toast.error(
+        lang === 'en'
+          ? 'This status requires workshop manager approval'
+          : 'Este estado requiere gestión administrativa'
+      );
+      return false;
+    }
+    const nextStage = opts?.stage ?? statusToDefaultStage(nextStatus);
+    const mechName = `${mech.nombre} ${mech.apellidos}`;
+    const event: WorkOrderTimelineEvent = {
+      id: uid('ev'),
+      fecha: nowIsoDateTime(),
+      titulo:
+        opts?.accion ||
+        (lang === 'en'
+          ? `Status updated to ${nextStatus}`
+          : `Estado actualizado a ${nextStatus}`),
+      descripcion:
+        lang === 'en'
+          ? `${order.estado} → ${nextStatus} (${nextStage}).`
+          : `${order.estado} → ${nextStatus} (${nextStage}).`,
+      usuario: mechName,
+      tipo: opts?.stage === 'Control de calidad' ? 'calidad' : 'estado',
+      ordenNumero: order.numero,
+      accion: opts?.accion ?? (lang === 'en' ? 'Operational status update' : 'Actualización de estado'),
+      estadoAnterior: order.estado,
+      estadoNuevo: nextStatus,
+      mecanicoId: mech.id,
+      observacion: opts?.observacion?.trim() || undefined,
+    };
+
+    const notifications: NotificationItem[] =
+      nextStatus === 'Terminada' || opts?.stage === 'Control de calidad'
+        ? [
+            {
+              id: uid('not'),
+              titulo:
+                nextStatus === 'Terminada'
+                  ? `${order.numero} ${lang === 'en' ? 'completed' : 'terminada'}`
+                  : `${order.numero} ${lang === 'en' ? 'ready for QC' : 'en control de calidad'}`,
+              mensaje: `${mechName}${opts?.observacion?.trim() ? ` · ${opts.observacion.trim()}` : ''}`,
+              fecha: nowIsoDateTime(),
+              leida: false,
+              tipo: 'success',
+              route: 'orden-detalle',
+              targetId: order.id,
+            },
+            ...state.notifications,
+          ]
+        : state.notifications;
+
+    set((s) => {
+      const workOrders = s.workOrders.map((o) =>
+        o.id === orderId
+          ? { ...o, estado: nextStatus, etapaActual: nextStage, timeline: [event, ...o.timeline] }
+          : o
+      );
+      persist({ ...s, workOrders, notifications });
+      return { workOrders, notifications };
+    });
+    toast.success(
+      lang === 'en' ? `Order updated to ${nextStatus}` : `Estado actualizado a ${nextStatus}`
+    );
+    return true;
+  },
+
+  mechanicAddObservation: (orderId, mechanicId, observacion) => {
+    const state = get();
+    const lang = state.config.idioma;
+    const text = observacion.trim();
+    const order = state.workOrders.find((o) => o.id === orderId);
+    const mech = state.mechanics.find((m) => m.id === mechanicId);
+    if (!order || !mech || !text || !isOrderAssignedToMechanic(order, mechanicId)) return false;
+    const mechName = `${mech.nombre} ${mech.apellidos}`;
+    const event: WorkOrderTimelineEvent = {
+      id: uid('ev'),
+      fecha: nowIsoDateTime(),
+      titulo: lang === 'en' ? 'Technical observation logged' : 'Observación técnica registrada',
+      descripcion: text,
+      usuario: mechName,
+      tipo: 'nota',
+      ordenNumero: order.numero,
+      accion: lang === 'en' ? 'Technical observation' : 'Observación técnica',
+      estadoAnterior: order.estado,
+      estadoNuevo: order.estado,
+      mecanicoId: mech.id,
+      observacion: text,
+    };
+    set((s) => {
+      const workOrders = s.workOrders.map((o) =>
+        o.id === orderId ? { ...o, timeline: [event, ...o.timeline] } : o
+      );
+      persist({ ...s, workOrders });
+      return { workOrders };
+    });
+    toast.success(lang === 'en' ? 'Observation saved' : 'Observación técnica guardada');
+    return true;
+  },
+
+  mechanicSaveDiagnosis: (orderId, mechanicId, data, observacion) => {
+    const state = get();
+    const lang = state.config.idioma;
+    const order = state.workOrders.find((o) => o.id === orderId);
+    const mech = state.mechanics.find((m) => m.id === mechanicId);
+    if (!order || !mech || !isOrderAssignedToMechanic(order, mechanicId)) return false;
+    const mechName = `${mech.nombre} ${mech.apellidos}`;
+    const event: WorkOrderTimelineEvent = {
+      id: uid('ev'),
+      fecha: nowIsoDateTime(),
+      titulo: lang === 'en' ? 'Diagnosis updated' : 'Diagnóstico actualizado',
+      descripcion:
+        data.diagnosticoTecnico?.trim() ||
+        (lang === 'en' ? 'Technical findings recorded.' : 'Hallazgos técnicos registrados.'),
+      usuario: mechName,
+      tipo: 'diagnostico',
+      ordenNumero: order.numero,
+      accion: lang === 'en' ? 'Diagnosis update' : 'Registro de diagnóstico',
+      estadoAnterior: order.estado,
+      estadoNuevo: order.estado,
+      mecanicoId: mech.id,
+      observacion: observacion?.trim() || undefined,
+    };
+    set((s) => {
+      const workOrders = s.workOrders.map((o) =>
+        o.id === orderId
+          ? {
+              ...o,
+              ...(data.sintomas !== undefined ? { sintomas: data.sintomas } : {}),
+              ...(data.diagnosticoTecnico !== undefined ? { diagnosticoTecnico: data.diagnosticoTecnico } : {}),
+              ...(data.recomendaciones !== undefined ? { recomendaciones: data.recomendaciones } : {}),
+              ...(data.averias !== undefined ? { averias: data.averias } : {}),
+              timeline: [event, ...o.timeline],
+            }
+          : o
+      );
+      persist({ ...s, workOrders });
+      return { workOrders };
+    });
+    toast.success(lang === 'en' ? 'Diagnosis saved' : 'Diagnóstico guardado');
+    return true;
+  },
+
+  mechanicAddTask: (orderId, mechanicId, descripcion, horas, completada = false) => {
+    const state = get();
+    const lang = state.config.idioma;
+    const desc = descripcion.trim();
+    const order = state.workOrders.find((o) => o.id === orderId);
+    const mech = state.mechanics.find((m) => m.id === mechanicId);
+    if (!order || !mech || !desc || !isOrderAssignedToMechanic(order, mechanicId)) return false;
+    const mechName = `${mech.nombre} ${mech.apellidos}`;
+    const safeHours = Math.max(0.25, Number(horas) || 0.5);
+    const task: WorkOrderTask = {
+      id: uid('tsk'),
+      descripcion: desc,
+      especialidad: mech.especialidades[0] ?? order.especialidadPrincipal,
+      mecanicoId: mech.id,
+      horas: safeHours,
+      tarifaHora: mech.tarifaHora,
+      completada,
+    };
+    const event: WorkOrderTimelineEvent = {
+      id: uid('ev'),
+      fecha: nowIsoDateTime(),
+      titulo: lang === 'en' ? 'Task logged by mechanic' : 'Tarea registrada por mecánico',
+      descripcion: `${desc} (${safeHours}h)`,
+      usuario: mechName,
+      tipo: 'reparacion',
+      ordenNumero: order.numero,
+      accion: lang === 'en' ? 'Task added' : 'Registro de tarea',
+      estadoAnterior: order.estado,
+      estadoNuevo: order.estado,
+      mecanicoId: mech.id,
+    };
+    set((s) => {
+      const workOrders = s.workOrders.map((o) =>
+        o.id === orderId ? { ...o, tareas: [...o.tareas, task], timeline: [event, ...o.timeline] } : o
+      );
+      persist({ ...s, workOrders });
+      return { workOrders };
+    });
+    toast.success(lang === 'en' ? 'Task registered' : 'Tarea registrada');
+    return true;
+  },
+
+  mechanicToggleTask: (orderId, mechanicId, taskId) => {
+    const state = get();
+    const lang = state.config.idioma;
+    const order = state.workOrders.find((o) => o.id === orderId);
+    const mech = state.mechanics.find((m) => m.id === mechanicId);
+    if (!order || !mech || !isOrderAssignedToMechanic(order, mechanicId)) return false;
+    const task = order.tareas.find((t) => t.id === taskId);
+    if (!task) return false;
+    const nextDone = !task.completada;
+    const mechName = `${mech.nombre} ${mech.apellidos}`;
+    const event: WorkOrderTimelineEvent = {
+      id: uid('ev'),
+      fecha: nowIsoDateTime(),
+      titulo: nextDone
+        ? lang === 'en'
+          ? 'Task completed'
+          : 'Tarea completada'
+        : lang === 'en'
+          ? 'Task reopened'
+          : 'Tarea reabierta',
+      descripcion: task.descripcion,
+      usuario: mechName,
+      tipo: 'reparacion',
+      ordenNumero: order.numero,
+      accion: nextDone
+        ? lang === 'en'
+          ? 'Task checked'
+          : 'Tarea marcada como hecha'
+        : lang === 'en'
+          ? 'Task unchecked'
+          : 'Tarea desmarcada',
+      estadoAnterior: order.estado,
+      estadoNuevo: order.estado,
+      mecanicoId: mech.id,
+    };
+    set((s) => {
+      const workOrders = s.workOrders.map((o) =>
+        o.id === orderId
+          ? {
+              ...o,
+              tareas: o.tareas.map((t) => (t.id === taskId ? { ...t, completada: nextDone } : t)),
+              timeline: [event, ...o.timeline],
+            }
+          : o
+      );
+      persist({ ...s, workOrders });
+      return { workOrders };
+    });
+    return true;
+  },
+
+  mechanicAddPart: (orderId, mechanicId, productId, cantidad) => {
+    const state = get();
+    const lang = state.config.idioma;
+    const order = state.workOrders.find((o) => o.id === orderId);
+    const mech = state.mechanics.find((m) => m.id === mechanicId);
+    const prod = state.products.find((p) => p.id === productId);
+    if (!order || !mech || !prod || !isOrderAssignedToMechanic(order, mechanicId)) return false;
+    const qty = Math.max(1, Math.floor(Number(cantidad) || 1));
+    if (prod.stock < qty) {
+      toast.error(
+        lang === 'en'
+          ? `Only ${prod.stock} units available. Submit a restock request.`
+          : `Solo hay ${prod.stock} uds. disponibles. Solicita reposición.`
+      );
+      return false;
+    }
+    const mechName = `${mech.nombre} ${mech.apellidos}`;
+    const newPart: WorkOrderPart = {
+      id: uid('prt'),
+      productId: prod.id,
+      sku: prod.sku,
+      descripcion: prod.nombre,
+      cantidad: qty,
+      precioUnitario: prod.precioVenta,
+    };
+    const event: WorkOrderTimelineEvent = {
+      id: uid('ev'),
+      fecha: nowIsoDateTime(),
+      titulo: lang === 'en' ? 'Part used' : 'Pieza utilizada',
+      descripcion: `${qty}× ${prod.nombre} (${prod.sku})`,
+      usuario: mechName,
+      tipo: 'reparacion',
+      ordenNumero: order.numero,
+      accion: lang === 'en' ? 'Part deducted from stock' : 'Consumo de repuesto',
+      estadoAnterior: order.estado,
+      estadoNuevo: order.estado,
+      mecanicoId: mech.id,
+    };
+
+    const nextStock = Math.max(0, prod.stock - qty);
+    const movement: InventoryMovement = {
+      id: uid('mov'),
+      productId: prod.id,
+      tipo: 'salida',
+      cantidad: qty,
+      stockAnterior: prod.stock,
+      stockNuevo: nextStock,
+      motivo: `Consumo en ${order.numero}`,
+      referencia: order.numero,
+      fecha: nowIsoDateTime(),
+      responsable: mechName,
+    };
+
+    set((s) => {
+      const workOrders = s.workOrders.map((o) =>
+        o.id === orderId
+          ? { ...o, repuestos: [...o.repuestos, newPart], timeline: [event, ...o.timeline] }
+          : o
+      );
+      const products = s.products.map((p) => (p.id === prod.id ? { ...p, stock: nextStock } : p));
+      const inventoryMovements = [movement, ...s.inventoryMovements];
+      persist({ ...s, workOrders, products, inventoryMovements });
+      return { workOrders, products, inventoryMovements };
+    });
+    toast.success(
+      lang === 'en' ? 'Part logged and stock updated' : 'Pieza registrada y stock descontado'
+    );
+    return true;
+  },
+
+  mechanicRequestRestock: (orderId, mechanicId, params) => {
+    const state = get();
+    const lang = state.config.idioma;
+    const order = state.workOrders.find((o) => o.id === orderId);
+    const mech = state.mechanics.find((m) => m.id === mechanicId);
+    if (!order || !mech || !isOrderAssignedToMechanic(order, mechanicId)) return false;
+    const prod = params.productId ? state.products.find((p) => p.id === params.productId) : undefined;
+    const desc = (params.descripcion || prod?.nombre || '').trim();
+    if (!desc) return false;
+    const qty = Math.max(1, Math.floor(Number(params.cantidad) || 1));
+    const mechName = `${mech.nombre} ${mech.apellidos}`;
+    const req: PartRestockRequest = {
+      id: uid('rst'),
+      productId: prod?.id,
+      sku: prod?.sku,
+      descripcion: desc,
+      cantidad: qty,
+      notas: params.notas?.trim() || undefined,
+      fecha: nowIsoDateTime(),
+      mecanicoId: mech.id,
+      mecanicoNombre: mechName,
+      estado: 'Pendiente',
+    };
+    const event: WorkOrderTimelineEvent = {
+      id: uid('ev'),
+      fecha: nowIsoDateTime(),
+      titulo: lang === 'en' ? 'Part restock requested' : 'Reposición de pieza solicitada',
+      descripcion: `${qty}× ${desc}${prod?.sku ? ` (${prod.sku})` : ''}`,
+      usuario: mechName,
+      tipo: 'nota',
+      ordenNumero: order.numero,
+      accion: lang === 'en' ? 'Restock alert' : 'Aviso de reposición',
+      estadoAnterior: order.estado,
+      estadoNuevo: order.estado,
+      mecanicoId: mech.id,
+      observacion: params.notas?.trim() || undefined,
+    };
+    const notification: NotificationItem = {
+      id: uid('not'),
+      titulo:
+        lang === 'en'
+          ? `Restock request · ${order.numero}`
+          : `Reposición solicitada · ${order.numero}`,
+      mensaje: `${qty}× ${desc} (${mechName})`,
+      fecha: nowIsoDateTime(),
+      leida: false,
+      tipo: 'warning',
+      route: 'orden-detalle',
+      targetId: order.id,
+    };
+
+    set((s) => {
+      const workOrders = s.workOrders.map((o) =>
+        o.id === orderId
+          ? {
+              ...o,
+              solicitudesReposicion: [req, ...(o.solicitudesReposicion ?? [])],
+              timeline: [event, ...o.timeline],
+            }
+          : o
+      );
+      const notifications = [notification, ...s.notifications];
+      persist({ ...s, workOrders, notifications });
+      return { workOrders, notifications };
+    });
+    toast.success(
+      lang === 'en' ? 'Restock alert sent to manager' : 'Aviso de reposición enviado al gestor'
+    );
+    return true;
+  },
+
+  mechanicLogTime: (orderId, mechanicId, horas, descripcion) => {
+    const state = get();
+    const lang = state.config.idioma;
+    const order = state.workOrders.find((o) => o.id === orderId);
+    const mech = state.mechanics.find((m) => m.id === mechanicId);
+    if (!order || !mech || !isOrderAssignedToMechanic(order, mechanicId)) return false;
+    const safeHours = Math.max(0.25, Math.round((Number(horas) || 0) * 4) / 4);
+    const desc = descripcion.trim() || (lang === 'en' ? 'Workshop intervention' : 'Intervención en taller');
+    const mechName = `${mech.nombre} ${mech.apellidos}`;
+    const entry: MechanicTimeLog = {
+      id: uid('tim'),
+      mecanicoId: mech.id,
+      mecanicoNombre: mechName,
+      horas: safeHours,
+      descripcion: desc,
+      fecha: nowIsoDateTime(),
+    };
+    const event: WorkOrderTimelineEvent = {
+      id: uid('ev'),
+      fecha: nowIsoDateTime(),
+      titulo: lang === 'en' ? 'Work time logged' : 'Tiempo de trabajo registrado',
+      descripcion: `${safeHours}h · ${desc}`,
+      usuario: mechName,
+      tipo: 'reparacion',
+      ordenNumero: order.numero,
+      accion: lang === 'en' ? 'Time entry' : 'Registro de tiempo',
+      estadoAnterior: order.estado,
+      estadoNuevo: order.estado,
+      mecanicoId: mech.id,
+    };
+
+    set((s) => {
+      const workOrders = s.workOrders.map((o) =>
+        o.id === orderId
+          ? {
+              ...o,
+              registrosTiempo: [entry, ...(o.registrosTiempo ?? [])],
+              timeline: [event, ...o.timeline],
+            }
+          : o
+      );
+      const mechanics = s.mechanics.map((m) =>
+        m.id === mechanicId
+          ? { ...m, horasTrabajadasMes: Math.round((m.horasTrabajadasMes + safeHours) * 100) / 100 }
+          : m
+      );
+      persist({ ...s, workOrders, mechanics });
+      return { workOrders, mechanics };
+    });
+    toast.success(
+      lang === 'en' ? `${safeHours}h logged` : `${safeHours} h registradas correctamente`
+    );
+    return true;
+  },
+
+  mechanicSaveQualityNotes: (orderId, mechanicId, notas, markReady = false) => {
+    const state = get();
+    const lang = state.config.idioma;
+    const order = state.workOrders.find((o) => o.id === orderId);
+    const mech = state.mechanics.find((m) => m.id === mechanicId);
+    if (!order || !mech || !isOrderAssignedToMechanic(order, mechanicId)) return false;
+    const text = notas.trim();
+    const mechName = `${mech.nombre} ${mech.apellidos}`;
+    const nextStatus: WorkOrderStatus = markReady ? 'Terminada' : order.estado;
+    const nextStage: WorkflowStage = markReady ? 'Terminación' : 'Control de calidad';
+    const event: WorkOrderTimelineEvent = {
+      id: uid('ev'),
+      fecha: nowIsoDateTime(),
+      titulo: markReady
+        ? lang === 'en'
+          ? 'QC notes saved & marked completed'
+          : 'Control de calidad y trabajo terminado'
+        : lang === 'en'
+          ? 'Quality control notes saved'
+          : 'Notas de control de calidad',
+      descripcion: text || (lang === 'en' ? 'Ready for quality review.' : 'Preparada para revisión de calidad.'),
+      usuario: mechName,
+      tipo: 'calidad',
+      ordenNumero: order.numero,
+      accion: markReady
+        ? lang === 'en'
+          ? 'Completed after QC'
+          : 'Terminación con control de calidad'
+        : lang === 'en'
+          ? 'QC review note'
+          : 'Nota de control de calidad',
+      estadoAnterior: order.estado,
+      estadoNuevo: nextStatus,
+      mecanicoId: mech.id,
+      observacion: text || undefined,
+    };
+
+    const notifications: NotificationItem[] = markReady
+      ? [
+          {
+            id: uid('not'),
+            titulo: `${order.numero} ${lang === 'en' ? 'finished' : 'terminada'}`,
+            mensaje: `${mechName}${text ? ` · ${text}` : ''}`,
+            fecha: nowIsoDateTime(),
+            leida: false,
+            tipo: 'success',
+            route: 'orden-detalle',
+            targetId: order.id,
+          },
+          ...state.notifications,
+        ]
+      : state.notifications;
+
+    set((s) => {
+      const workOrders = s.workOrders.map((o) =>
+        o.id === orderId
+          ? {
+              ...o,
+              notasControlCalidad: text,
+              estado: nextStatus,
+              etapaActual: nextStage,
+              timeline: [event, ...o.timeline],
+            }
+          : o
+      );
+      persist({ ...s, workOrders, notifications });
+      return { workOrders, notifications };
+    });
+    toast.success(
+      markReady
+        ? lang === 'en'
+          ? 'Order marked as completed'
+          : 'Trabajo marcado como terminado'
+        : lang === 'en'
+          ? 'QC notes saved'
+          : 'Notas de control de calidad guardadas'
+    );
+    return true;
   },
 
   addAppointment: (data) => {

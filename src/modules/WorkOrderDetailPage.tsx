@@ -11,11 +11,19 @@ import {
   Square,
   User,
   Car,
+  Users,
+  Clock,
+  AlertTriangle,
+  ShieldCheck,
 } from 'lucide-react';
 import { useWorkshopStore } from '../store/useWorkshopStore';
 import { useI18n } from '../i18n/useI18n';
-import { calculateWorkOrderCosts, getNextWorkflowStage } from '../utils/calculations';
-import type { WorkOrderStatus } from '../models/types';
+import {
+  calculateMechanicPerformance,
+  calculateWorkOrderCosts,
+  getNextWorkflowStage,
+} from '../utils/calculations';
+import type { PartRestockRequest, WorkOrderStatus } from '../models/types';
 import { Button } from '../components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '../components/ui/card';
 import { Input, Label, Select, Textarea } from '../components/ui/controls';
@@ -59,10 +67,13 @@ export function WorkOrderDetailPage() {
   const addExternal = useWorkshopStore((s) => s.addWorkOrderExternal);
   const removeExternal = useWorkshopStore((s) => s.removeWorkOrderExternal);
   const addNote = useWorkshopStore((s) => s.addWorkOrderNote);
+  const reassignMechanics = useWorkshopStore((s) => s.reassignWorkOrderMechanics);
+  const updateRestockStatus = useWorkshopStore((s) => s.updateRestockRequestStatus);
   const createQuoteFromOrder = useWorkshopStore((s) => s.createQuoteFromOrder);
   const createInvoiceFromOrder = useWorkshopStore((s) => s.createInvoiceFromOrder);
 
-  const { t, money, date, dateTime, tOrderStatus, tPriority, tSpecialty, tStage, tFuel } = useI18n();
+  const { t, lang, money, date, dateTime, num, tOrderStatus, tPriority, tSpecialty, tStage, tFuel } = useI18n();
+  const mp = t.mechanicPortal;
 
   const order = workOrders.find((o) => o.id === orderId) ?? null;
   const [tab, setTab] = React.useState<DetailTab>('resumen');
@@ -90,15 +101,30 @@ export function WorkOrderDetailPage() {
   // Timeline note
   const [noteText, setNoteText] = React.useState('');
 
+  // Mechanic assignment draft
+  const [draftLeadId, setDraftLeadId] = React.useState('');
+  const [draftParticipants, setDraftParticipants] = React.useState<string[]>([]);
+  const [assignNote, setAssignNote] = React.useState('');
+
+  const mechanicWorkload = React.useMemo(
+    () => calculateMechanicPerformance(mechanics, workOrders),
+    [mechanics, workOrders]
+  );
+
   React.useEffect(() => {
     if (order) {
       setSintomas(order.sintomas);
       setDiagnosticoTecnico(order.diagnosticoTecnico);
       setRecomendaciones(order.recomendaciones);
+      setDraftLeadId(order.mecanicoId);
+      setDraftParticipants(
+        Array.from(new Set([order.mecanicoId, ...order.mecanicosParticipantes]))
+      );
+      setAssignNote('');
       const mech = mechanics.find((m) => m.id === order.mecanicoId);
       if (mech) setTaskRate(String(mech.tarifaHora));
     }
-  }, [order?.id]);
+  }, [order?.id, order?.mecanicoId, order?.mecanicosParticipantes.join(',')]);
 
   if (!order) {
     return (
@@ -363,6 +389,96 @@ export function WorkOrderDetailPage() {
           </Card>
 
           <div className="space-y-4">
+            {/* Mechanic Assignment & Collaboration */}
+            <Card>
+              <CardHeader>
+                <CardTitle className="flex items-center gap-2 text-sm">
+                  <Users className="h-4 w-4 text-[#1D4ED8]" />
+                  {mp.assignmentTitle}
+                </CardTitle>
+              </CardHeader>
+              <CardContent className="space-y-3 text-xs">
+                <div className="space-y-1">
+                  <Label>{mp.leadMechanicLabel}</Label>
+                  <Select
+                    value={draftLeadId}
+                    onChange={(e) => {
+                      const nextLead = e.target.value;
+                      setDraftLeadId(nextLead);
+                      setDraftParticipants((prev) => Array.from(new Set([nextLead, ...prev])));
+                    }}
+                  >
+                    {mechanics.map((m) => {
+                      const wl = mechanicWorkload.find((w) => w.id === m.id);
+                      return (
+                        <option key={m.id} value={m.id}>
+                          {m.nombre} {m.apellidos} ({wl?.pendientes ?? 0} {mp.workloadLabel})
+                        </option>
+                      );
+                    })}
+                  </Select>
+                </div>
+
+                <div className="space-y-1.5">
+                  <Label>{mp.collaboratorsLabel}</Label>
+                  <div className="max-h-44 overflow-y-auto rounded-md border border-slate-200 divide-y divide-slate-100">
+                    {mechanics.map((m) => {
+                      const wl = mechanicWorkload.find((w) => w.id === m.id);
+                      const isLead = m.id === draftLeadId;
+                      const checked = isLead || draftParticipants.includes(m.id);
+                      return (
+                        <label
+                          key={m.id}
+                          className={cn(
+                            'flex items-center justify-between gap-2 px-3 py-2 cursor-pointer hover:bg-slate-50',
+                            isLead && 'bg-blue-50/50 cursor-default'
+                          )}
+                        >
+                          <div className="flex items-center gap-2 min-w-0">
+                            <input
+                              type="checkbox"
+                              checked={checked}
+                              disabled={isLead}
+                              onChange={(e) => {
+                                if (e.target.checked) {
+                                  setDraftParticipants((prev) => Array.from(new Set([...prev, m.id])));
+                                } else {
+                                  setDraftParticipants((prev) => prev.filter((id) => id !== m.id));
+                                }
+                              }}
+                              className="h-3.5 w-3.5 rounded border-slate-300 text-[#1D4ED8]"
+                            />
+                            <span className="truncate font-medium text-slate-800">
+                              {m.nombre} {m.apellidos}
+                            </span>
+                          </div>
+                          <span className="text-[11px] text-slate-500 tabular-nums shrink-0">
+                            {wl?.pendientes ?? 0} {mp.workloadLabel}
+                          </span>
+                        </label>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                <Input
+                  value={assignNote}
+                  onChange={(e) => setAssignNote(e.target.value)}
+                  placeholder={mp.reassignmentNote}
+                />
+
+                <Button
+                  size="sm"
+                  className="w-full"
+                  onClick={() => {
+                    reassignMechanics(order.id, draftLeadId, draftParticipants, assignNote);
+                    setAssignNote('');
+                  }}
+                >
+                  {mp.saveAssignment}
+                </Button>
+              </CardContent>
+            </Card>
             <Card>
               <CardHeader>
                 <CardTitle>{t.orders.estimatedTotal}</CardTitle>
@@ -434,7 +550,7 @@ export function WorkOrderDetailPage() {
               <div>
                 <p className="text-xs text-slate-500">{t.orders.mileage}</p>
                 <p className="mt-1 font-mono text-lg font-bold text-slate-900 tabular-nums">
-                  {order.kilometraje.toLocaleString()} km
+                  {num(order.kilometraje)} km
                 </p>
               </div>
               <div>
@@ -777,6 +893,103 @@ export function WorkOrderDetailPage() {
               </form>
             </CardContent>
           </Card>
+
+          {/* Mechanic Portal Sync: Time Logs, Restock Requests, QC Notes */}
+          <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
+            <Card>
+              <CardHeader>
+                <CardTitle className="flex items-center gap-2 text-sm">
+                  <Clock className="h-4 w-4 text-[#1D4ED8]" />
+                  {mp.adminTimeLogsSection}
+                </CardTitle>
+              </CardHeader>
+              <CardContent className="text-xs">
+                {(order.registrosTiempo ?? []).length === 0 ? (
+                  <p className="text-slate-500">{mp.noTimeLogs}</p>
+                ) : (
+                  <ul className="divide-y divide-slate-100">
+                    {(order.registrosTiempo ?? []).map((entry) => (
+                      <li key={entry.id} className="py-2 flex items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <p className="font-medium text-slate-900">{entry.descripcion}</p>
+                          <p className="text-[11px] text-slate-500">
+                            {entry.mecanicoNombre} · {dateTime(entry.fecha)}
+                          </p>
+                        </div>
+                        <span className="font-mono font-semibold text-[#0B1F3A] tabular-nums shrink-0">
+                          {entry.horas}h
+                        </span>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </CardContent>
+            </Card>
+
+            <Card>
+              <CardHeader>
+                <CardTitle className="flex items-center gap-2 text-sm">
+                  <AlertTriangle className="h-4 w-4 text-amber-600" />
+                  {mp.adminRestockSection}
+                </CardTitle>
+              </CardHeader>
+              <CardContent className="text-xs">
+                {(order.solicitudesReposicion ?? []).length === 0 ? (
+                  <p className="text-slate-500">{mp.noRestock}</p>
+                ) : (
+                  <ul className="divide-y divide-slate-100">
+                    {(order.solicitudesReposicion ?? []).map((req) => (
+                      <li key={req.id} className="py-2.5 space-y-1.5">
+                        <div className="flex items-start justify-between gap-2">
+                          <span className="font-medium text-slate-900">
+                            {req.cantidad}× {req.descripcion}
+                          </span>
+                          <select
+                            value={req.estado}
+                            onChange={(e) =>
+                              updateRestockStatus(
+                                order.id,
+                                req.id,
+                                e.target.value as PartRestockRequest['estado']
+                              )
+                            }
+                            aria-label={req.descripcion}
+                            className="rounded border border-slate-200 bg-white px-1.5 py-0.5 text-[11px] font-medium text-slate-800"
+                          >
+                            <option value="Pendiente">{lang === 'en' ? 'Pending' : 'Pendiente'}</option>
+                            <option value="Solicitada">{lang === 'en' ? 'Ordered' : 'Solicitada'}</option>
+                            <option value="Recibida">{lang === 'en' ? 'Received' : 'Recibida'}</option>
+                          </select>
+                        </div>
+                        {req.notas && <p className="text-slate-600">{req.notas}</p>}
+                        <p className="text-[11px] text-slate-400">
+                          {req.mecanicoNombre} · {dateTime(req.fecha)}
+                        </p>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </CardContent>
+            </Card>
+
+            <Card>
+              <CardHeader>
+                <CardTitle className="flex items-center gap-2 text-sm">
+                  <ShieldCheck className="h-4 w-4 text-emerald-600" />
+                  {mp.adminQcSection}
+                </CardTitle>
+              </CardHeader>
+              <CardContent className="text-xs">
+                {order.notasControlCalidad ? (
+                  <p className="whitespace-pre-wrap leading-relaxed text-slate-800">
+                    {order.notasControlCalidad}
+                  </p>
+                ) : (
+                  <p className="text-slate-500">{mp.noQcNotes}</p>
+                )}
+              </CardContent>
+            </Card>
+          </div>
         </div>
       )}
 
@@ -885,10 +1098,23 @@ export function WorkOrderDetailPage() {
                 <li key={ev.id} className="relative text-xs">
                   <span className="absolute -left-[25px] top-1 h-2.5 w-2.5 rounded-full bg-[#1D4ED8] ring-4 ring-white" />
                   <div className="flex flex-wrap items-baseline justify-between gap-2">
-                    <p className="font-semibold text-slate-900">{ev.titulo}</p>
+                    <p className="font-semibold text-slate-900">
+                      {ev.accion ? `${ev.accion} — ` : ''}
+                      {ev.titulo}
+                    </p>
                     <span className="text-[11px] text-slate-400 tabular-nums">{dateTime(ev.fecha)}</span>
                   </div>
+                  {ev.estadoAnterior && ev.estadoNuevo && ev.estadoAnterior !== ev.estadoNuevo && (
+                    <p className="mt-0.5 text-[11px] font-medium text-[#1D4ED8]">
+                      {mp.statusPrevNext}: {tOrderStatus(ev.estadoAnterior)} → {tOrderStatus(ev.estadoNuevo)}
+                    </p>
+                  )}
                   <p className="mt-0.5 text-slate-600">{ev.descripcion}</p>
+                  {ev.observacion && ev.observacion !== ev.descripcion && (
+                    <p className="mt-1 rounded bg-slate-50 px-2.5 py-1.5 text-slate-700">
+                      {ev.observacion}
+                    </p>
+                  )}
                   <p className="mt-0.5 text-[11px] text-slate-400">{ev.usuario}</p>
                 </li>
               ))}

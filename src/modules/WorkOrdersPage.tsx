@@ -64,7 +64,13 @@ export function WorkOrdersPage() {
     return workOrders.filter((o) => {
       if (statusFilter !== 'all' && o.estado !== statusFilter) return false;
       if (priorityFilter !== 'all' && o.prioridad !== priorityFilter) return false;
-      if (mechanicFilter !== 'all' && o.mecanicoId !== mechanicFilter) return false;
+      if (
+        mechanicFilter !== 'all' &&
+        o.mecanicoId !== mechanicFilter &&
+        !o.mecanicosParticipantes.includes(mechanicFilter)
+      ) {
+        return false;
+      }
       if (!q) return true;
       const cli = clients.find((c) => c.id === o.clientId);
       const veh = vehicles.find((v) => v.id === o.vehicleId);
@@ -205,7 +211,17 @@ export function WorkOrdersPage() {
         header: t.common.mechanic,
         render: (o) => {
           const m = mechanics.find((x) => x.id === o.mecanicoId);
-          return <span className="text-slate-700 whitespace-nowrap">{m ? `${m.nombre} ${m.apellidos}` : '—'}</span>;
+          const extraCount = o.mecanicosParticipantes.filter((id) => id !== o.mecanicoId).length;
+          return (
+            <span className="text-slate-700 whitespace-nowrap">
+              {m ? `${m.nombre} ${m.apellidos}` : '—'}
+              {extraCount > 0 && (
+                <span className="ml-1.5 text-[11px] font-semibold text-[#1D4ED8]">
+                  +{extraCount}
+                </span>
+              )}
+            </span>
+          );
         },
       },
       {

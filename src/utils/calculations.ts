@@ -367,6 +367,85 @@ export function getLowStockProducts(products: Product[]): Product[] {
     .sort((a, b) => a.stock - a.stockMinimo - (b.stock - b.stockMinimo));
 }
 
+export const MECHANIC_ALLOWED_STATUSES: WorkOrderStatus[] = [
+  'Recibida',
+  'En diagnóstico',
+  'Presupuesto pendiente',
+  'En reparación',
+  'Terminada',
+];
+
+export function canMechanicSetStatus(status: WorkOrderStatus): boolean {
+  return MECHANIC_ALLOWED_STATUSES.includes(status);
+}
+
+export function isOrderAssignedToMechanic(order: Pick<WorkOrder, 'mecanicoId' | 'mecanicosParticipantes'>, mechanicId: string): boolean {
+  return order.mecanicoId === mechanicId || order.mecanicosParticipantes.includes(mechanicId);
+}
+
+export function getOrdersForMechanic(workOrders: WorkOrder[], mechanicId: string): WorkOrder[] {
+  return workOrders.filter((o) => isOrderAssignedToMechanic(o, mechanicId));
+}
+
+export function getAppointmentsForMechanic(
+  appointments: Appointment[],
+  mechanicId: string,
+  fromDateIso?: string
+): Appointment[] {
+  return appointments
+    .filter((a) => a.mecanicoId === mechanicId && a.estado !== 'Cancelada')
+    .filter((a) => (!fromDateIso ? true : a.fecha >= fromDateIso))
+    .sort((a, b) => `${a.fecha} ${a.horaInicio}`.localeCompare(`${b.fecha} ${b.horaInicio}`));
+}
+
+export function getOrderEstimatedHours(order: Pick<WorkOrder, 'tareas' | 'tiempoEstimadoHoras'>): number {
+  if (typeof order.tiempoEstimadoHoras === 'number' && order.tiempoEstimadoHoras > 0) {
+    return round2(order.tiempoEstimadoHoras);
+  }
+  const taskHours = order.tareas.reduce((sum, t) => sum + t.horas, 0);
+  return round2(taskHours > 0 ? taskHours : 1.5);
+}
+
+export function getOrderLoggedHours(order: Pick<WorkOrder, 'registrosTiempo'>): number {
+  return round2((order.registrosTiempo ?? []).reduce((sum, r) => sum + r.horas, 0));
+}
+
+export interface MechanicPortalStats {
+  asignadas: number;
+  pendientes: number;
+  enCurso: number;
+  terminadas: number;
+  productividad: number;
+  horasTrabajadas: number;
+  horasObjetivo: number;
+}
+
+export function calculateMechanicPortalStats(
+  mechanic: Mechanic,
+  workOrders: WorkOrder[]
+): MechanicPortalStats {
+  const assigned = getOrdersForMechanic(workOrders, mechanic.id).filter((o) => o.estado !== 'Cancelada');
+  const pendientes = assigned.filter(
+    (o) => o.estado === 'Recibida' || o.estado === 'En diagnóstico' || o.estado === 'Presupuesto pendiente'
+  ).length;
+  const enCurso = assigned.filter((o) => o.estado === 'En reparación').length;
+  const terminadas = assigned.filter((o) => o.estado === 'Terminada' || o.estado === 'Entregada').length;
+  const productividad =
+    mechanic.horasMesObjetivo > 0
+      ? Math.min(125, Math.round((mechanic.horasTrabajadasMes / mechanic.horasMesObjetivo) * 100))
+      : 0;
+
+  return {
+    asignadas: assigned.length,
+    pendientes,
+    enCurso,
+    terminadas,
+    productividad,
+    horasTrabajadas: round2(mechanic.horasTrabajadasMes),
+    horasObjetivo: mechanic.horasMesObjetivo,
+  };
+}
+
 function round2(value: number): number {
   return Math.round((value + Number.EPSILON) * 100) / 100;
 }
