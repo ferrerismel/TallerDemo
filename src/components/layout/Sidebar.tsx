@@ -16,6 +16,7 @@ import {
   X,
   ExternalLink,
   HardHat,
+  Globe,
 } from 'lucide-react';
 import type { RouteKey } from '../../models/types';
 import { useWorkshopStore } from '../../store/useWorkshopStore';
@@ -135,8 +136,30 @@ export function Sidebar() {
           })}
         </nav>
 
-        {/* Portal link + Collapse control */}
+        {/* Portal links + Collapse control */}
         <div className="border-t border-white/10 p-3 space-y-1">
+          <button
+            type="button"
+            onClick={() => {
+              setMobileOpen(false);
+              window.history.pushState({}, '', '/clientes');
+              window.dispatchEvent(new PopStateEvent('popstate'));
+            }}
+            title={mini ? t.clientPortal.navLink : undefined}
+            className={cn(
+              'flex w-full items-center gap-2.5 rounded-md px-2.5 py-2 text-xs font-medium text-emerald-200 hover:bg-[#132E52] hover:text-white transition-colors cursor-pointer',
+              mini && 'justify-center px-0'
+            )}
+          >
+            <Globe className="h-4 w-4 shrink-0" />
+            {!mini && (
+              <>
+                <span className="truncate flex-1 text-left">{t.clientPortal.navLink}</span>
+                <ExternalLink className="h-3.5 w-3.5 shrink-0 opacity-75" />
+              </>
+            )}
+          </button>
+
           <button
             type="button"
             onClick={() => {

@@ -31,6 +31,7 @@ export function orderStatusTone(status: string): 'neutral' | 'blue' | 'green' | 
     case 'Terminada':
     case 'Entregada':
     case 'Completada':
+    case 'Atendida':
     case 'Pagada':
     case 'Aprobado':
     case 'Disponible':
@@ -44,6 +45,7 @@ export function orderStatusTone(status: string): 'neutral' | 'blue' | 'green' | 
       return 'blue';
     case 'Presupuesto pendiente':
     case 'Pendiente de confirmación':
+    case 'Reprogramada':
     case 'En recepción':
     case 'Pendiente':
     case 'En pausa':

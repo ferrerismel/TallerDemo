@@ -16,6 +16,7 @@ import { InvoicesPage } from './modules/InvoicesPage';
 import { ReportsPage } from './modules/ReportsPage';
 import { SettingsPage } from './modules/SettingsPage';
 import { MechanicPortalPage } from './modules/mechanic-portal/MechanicPortalPage';
+import { ClientPortalPage } from './modules/client-portal/ClientPortalPage';
 
 export function navigateToPath(path: string) {
   if (typeof window === 'undefined') return;
@@ -28,6 +29,11 @@ export function navigateToPath(path: string) {
 function isMechanicPortalPath(pathname: string): boolean {
   const normalized = pathname.replace(/\/+$/, '') || '/';
   return normalized === '/mecanicos';
+}
+
+function isClientPortalPath(pathname: string): boolean {
+  const normalized = pathname.replace(/\/+$/, '') || '/';
+  return normalized === '/clientes';
 }
 
 export default function App() {
@@ -46,6 +52,15 @@ export default function App() {
   React.useEffect(() => {
     document.documentElement.lang = idioma;
   }, [idioma]);
+
+  if (isClientPortalPath(pathname)) {
+    return (
+      <>
+        <ClientPortalPage onExitToAdmin={() => navigateToPath('/')} />
+        <Toaster position="bottom-right" richColors closeButton />
+      </>
+    );
+  }
 
   if (isMechanicPortalPath(pathname)) {
     return (

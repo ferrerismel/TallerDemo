@@ -86,6 +86,23 @@ export function createSeedDataset(referenceDate: Date = new Date()): WorkshopDat
     prefijoFactura: 'FAC',
     notaPieDocumentos:
       'Garantía de 6 meses o 10.000 km en mano de obra según normativa vigente. Los repuestos conservan la garantía oficial del fabricante.',
+    portalConfig: {
+      diasLaborales: [1, 2, 3, 4, 5, 6],
+      horaAperturaSemana: '08:00',
+      horaCierreSemana: '19:00',
+      horaAperturaSabado: '09:00',
+      horaCierreSabado: '13:30',
+      intervaloSlotsMin: 30,
+      capacidadSimultanea: 4,
+      festivos: [
+        `${referenceDate.getFullYear()}-01-01`,
+        `${referenceDate.getFullYear()}-05-01`,
+        `${referenceDate.getFullYear()}-10-12`,
+        `${referenceDate.getFullYear()}-12-25`,
+      ],
+      horasAntelacionCancelacion: 24,
+      diasMaximosReserva: 45,
+    },
   };
 
   // ── 8 MECÁNICOS ────────────────────────────────────────────────────────────
@@ -892,22 +909,77 @@ export function createSeedDataset(referenceDate: Date = new Date()): WorkshopDat
   const dayOffsets = [0, 0, 0, 0, 0, -1, 1, 1, 2, 2, 3, 4, 5, 6, -3, 8, 10, 14];
   const startHours = ['08:30', '09:30', '10:30', '12:00', '16:00', '09:00', '10:00', '11:30', '09:00', '15:30', '11:00', '10:00', '16:30', '08:30', '12:30', '09:30', '17:00', '11:00'];
 
+  const portalSeeds: Record<number, { code: string; status: AppointmentStatus; note: string; tipoVehiculo: Appointment['tipoVehiculo'] }> = {
+    4: {
+      code: `RES-${yearStr}-4102`,
+      status: 'Pendiente de confirmación',
+      note: 'Reserva web: el cliente indica ligero ruido al frenar a baja velocidad.',
+      tipoVehiculo: 'Turismo',
+    },
+    6: {
+      code: `RES-${yearStr}-4108`,
+      status: 'Confirmada',
+      note: 'Reserva web: revisión solicitada antes de viaje largo de fin de semana.',
+      tipoVehiculo: 'SUV',
+    },
+    11: {
+      code: `RES-${yearStr}-4115`,
+      status: 'Reprogramada',
+      note: 'Reprogramada telefónicamente desde recepción a petición del cliente.',
+      tipoVehiculo: 'Turismo',
+    },
+    14: {
+      code: `RES-${yearStr}-4121`,
+      status: 'Atendida',
+      note: 'Reserva web atendida correctamente en recepción.',
+      tipoVehiculo: 'Eléctrico / Híbrido',
+    },
+  };
+
+  const holidays = new Set(config.portalConfig?.festivos ?? []);
+  const resolveSeedDate = (baseOffset: number, avoidClosed: boolean): string => {
+    let offset = baseOffset;
+    if (avoidClosed) {
+      for (let i = 0; i < 10; i++) {
+        const candidate = new Date(referenceDate.getFullYear(), referenceDate.getMonth(), referenceDate.getDate() + offset);
+        const iso = isoDateOffset(referenceDate, offset);
+        if (candidate.getDay() !== 0 && !holidays.has(iso)) {
+          return iso;
+        }
+        offset += baseOffset < 0 ? -1 : 1;
+      }
+    }
+    return isoDateOffset(referenceDate, offset);
+  };
+
   const appointments: Appointment[] = aptStates.map((estado, idx) => {
     const vehicle = vehicles[(idx * 2) % vehicles.length];
     const srv = services[(idx * 3) % services.length];
     const mech = mechanics[idx % mechanics.length];
+    const portal = portalSeeds[idx];
     return {
       id: `apt-${idx + 1}`,
       clientId: vehicle.clientId,
       vehicleId: vehicle.id,
       mecanicoId: mech.id,
       serviceId: srv.id,
-      fecha: isoDateOffset(referenceDate, dayOffsets[idx]),
+      serviceIds: [srv.id],
+      fecha: resolveSeedDate(dayOffsets[idx], Boolean(portal)),
       horaInicio: startHours[idx],
-      duracionMinutos: [60, 90, 120, 60, 45, 90][idx % 6],
-      estado,
+      duracionMinutos: portal ? srv.duracionMinutos : [60, 90, 120, 60, 45, 90][idx % 6],
+      estado: portal ? portal.status : estado,
       motivo: srv.nombre,
       notas: idx % 3 === 0 ? 'Cliente espera en sala de recepción.' : undefined,
+      ...(portal
+        ? {
+            origen: 'portal' as const,
+            codigoReserva: portal.code,
+            notasCliente: portal.note,
+            tipoVehiculo: portal.tipoVehiculo,
+            kilometrajeAprox: vehicle.kilometraje,
+            precioOrientativo: srv.precioBase,
+          }
+        : { origen: 'interno' as const }),
     };
   });
 

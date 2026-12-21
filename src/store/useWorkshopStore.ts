@@ -38,6 +38,15 @@ import {
   stageToDefaultStatus,
   statusToDefaultStage,
 } from '../utils/calculations';
+import {
+  calculateServicesSummary,
+  canCancelDirectly,
+  findMatchingClient,
+  findMatchingVehicle,
+  generateReservationCode,
+  getEffectivePortalConfig,
+  isSlotAvailable,
+} from '../utils/booking';
 import { toInputDate } from '../utils/format';
 
 const MECHANIC_SESSION_KEY = 'autoworkshop_pro_mechanic_session_v1';
@@ -214,11 +223,41 @@ interface WorkshopState extends WorkshopDataset {
     markReady?: boolean
   ) => boolean;
 
-  // Appointments
+  // Appointments & Public Reservations
   addAppointment: (data: Omit<Appointment, 'id'>) => Appointment;
   updateAppointment: (id: string, partial: Partial<Omit<Appointment, 'id'>>) => void;
   cancelAppointment: (id: string) => void;
   deleteAppointment: (id: string) => void;
+  createPublicReservation: (input: {
+    serviceIds: string[];
+    vehicle: {
+      marca: string;
+      modelo: string;
+      anio: number;
+      matricula?: string;
+      tipoVehiculo: NonNullable<Appointment['tipoVehiculo']>;
+      kilometrajeAprox?: number;
+    };
+    client: {
+      nombreCompleto: string;
+      telefono: string;
+      email: string;
+      observaciones?: string;
+    };
+    fecha: string;
+    horaInicio: string;
+  }) => { ok: true; appointment: Appointment } | { ok: false; error: string };
+  clientCancelReservation: (params: {
+    appointmentId: string;
+    motivo?: string;
+  }) => { ok: true; mode: 'cancelled' | 'requested' } | { ok: false; error: string };
+  clientRequestReschedule: (params: {
+    appointmentId: string;
+    fecha: string;
+    horaInicio: string;
+    motivo?: string;
+  }) => { ok: true; appointment: Appointment } | { ok: false; error: string };
+  resolveClientRequest: (appointmentId: string, accept: boolean) => void;
 
   // Quotes
   addQuote: (data: Omit<Quote, 'id' | 'numero'>) => Quote;
@@ -1540,6 +1579,329 @@ export const useWorkshopStore = create<WorkshopState>((set, get) => ({
       return { appointments };
     });
     toast.success(get().config.idioma === 'en' ? 'Appointment deleted' : 'Cita eliminada');
+  },
+
+  createPublicReservation: (input) => {
+    const state = get();
+    const lang = state.config.idioma;
+    const selectedServices = input.serviceIds
+      .map((id) => state.services.find((srv) => srv.id === id))
+      .filter((srv): srv is ServiceItem => Boolean(srv));
+
+    if (selectedServices.length === 0) {
+      return {
+        ok: false,
+        error: lang === 'en' ? 'Select at least one service.' : 'Selecciona al menos un servicio.',
+      };
+    }
+
+    const portalConfig = getEffectivePortalConfig(state.config);
+    const summary = calculateServicesSummary(selectedServices);
+    const slot = isSlotAvailable({
+      dateIso: input.fecha,
+      horaInicio: input.horaInicio,
+      durationMinutes: summary.duracionTotalMin,
+      requiredSpecialties: summary.especialidadesRequeridas,
+      appointments: state.appointments,
+      mechanics: state.mechanics,
+      portalConfig,
+    });
+
+    if (!slot) {
+      return {
+        ok: false,
+        error:
+          lang === 'en'
+            ? 'Selected time slot is no longer available. Please choose another.'
+            : 'El horario seleccionado ya no está disponible. Elige otro horario libre.',
+      };
+    }
+
+    // Deduplicate client by normalized email or phone
+    let client = findMatchingClient(state.clients, input.client.email, input.client.telefono);
+    let nextClients = state.clients;
+    if (!client) {
+      const parts = input.client.nombreCompleto.trim().split(/\s+/);
+      const nombre = parts[0] || input.client.nombreCompleto.trim();
+      const apellidos = parts.slice(1).join(' ');
+      client = {
+        id: uid('cli'),
+        tipo: 'particular',
+        nombre,
+        apellidos,
+        documentoFiscal: 'PENDIENTE',
+        telefono: input.client.telefono.trim(),
+        email: input.client.email.trim().toLowerCase(),
+        direccion: 'Alta vía portal web',
+        ciudad: state.config.ciudad || 'Madrid',
+        fechaRegistro: toInputDate(),
+        notas: 'Cliente registrado desde el portal público de reservas.',
+      };
+      nextClients = [client, ...state.clients];
+    }
+
+    // Deduplicate vehicle by plate or client + brand/model/year
+    let vehicle = findMatchingVehicle(state.vehicles, client.id, {
+      matricula: input.vehicle.matricula,
+      marca: input.vehicle.marca,
+      modelo: input.vehicle.modelo,
+      anio: input.vehicle.anio,
+    });
+    let nextVehicles = state.vehicles;
+    if (!vehicle) {
+      const cleanPlate = input.vehicle.matricula?.trim().toUpperCase();
+      vehicle = {
+        id: uid('veh'),
+        clientId: client.id,
+        matricula: cleanPlate && cleanPlate.length >= 4 ? cleanPlate : `SIN-${Date.now().toString().slice(-4)}`,
+        marca: input.vehicle.marca.trim(),
+        modelo: input.vehicle.modelo.trim(),
+        anio: input.vehicle.anio,
+        vin: `WEB${Date.now().toString().slice(-10)}`.padEnd(17, '0'),
+        combustible:
+          input.vehicle.tipoVehiculo === 'Eléctrico / Híbrido' ? 'Híbrido' : 'Gasolina',
+        kilometraje: input.vehicle.kilometrajeAprox ?? 0,
+        color: 'Sin especificar',
+        observaciones: `Registrado vía portal web (${input.vehicle.tipoVehiculo}).`,
+      };
+      nextVehicles = [vehicle, ...state.vehicles];
+    } else if (
+      input.vehicle.kilometrajeAprox &&
+      input.vehicle.kilometrajeAprox > vehicle.kilometraje
+    ) {
+      nextVehicles = state.vehicles.map((v) =>
+        v.id === vehicle!.id ? { ...v, kilometraje: input.vehicle.kilometrajeAprox! } : v
+      );
+    }
+
+    const code = generateReservationCode(state.appointments, new Date().getFullYear());
+    const serviceLabel = selectedServices.map((s) => s.nombre).join(' + ');
+
+    const appointment: Appointment = {
+      id: uid('apt'),
+      clientId: client.id,
+      vehicleId: vehicle.id,
+      mecanicoId: slot.availableMechanicId,
+      serviceId: selectedServices[0].id,
+      serviceIds: selectedServices.map((s) => s.id),
+      fecha: input.fecha,
+      horaInicio: input.horaInicio,
+      duracionMinutos: summary.duracionTotalMin,
+      estado: 'Pendiente de confirmación',
+      motivo: serviceLabel,
+      notasCliente: input.client.observaciones?.trim() || undefined,
+      codigoReserva: code,
+      origen: 'portal',
+      tipoVehiculo: input.vehicle.tipoVehiculo,
+      kilometrajeAprox: input.vehicle.kilometrajeAprox,
+      precioOrientativo: summary.precioOrientativoTotal,
+    };
+
+    const notification: NotificationItem = {
+      id: uid('not'),
+      titulo:
+        lang === 'en'
+          ? `New online booking · ${code}`
+          : `Nueva reserva online · ${code}`,
+      mensaje: `${input.client.nombreCompleto.trim()} · ${serviceLabel} (${input.fecha} ${input.horaInicio})`,
+      fecha: nowIsoDateTime(),
+      leida: false,
+      tipo: 'info',
+      route: 'agenda',
+    };
+
+    set((s) => {
+      const appointments = [appointment, ...s.appointments];
+      const notifications = [notification, ...s.notifications];
+      persist({
+        ...s,
+        clients: nextClients,
+        vehicles: nextVehicles,
+        appointments,
+        notifications,
+      });
+      return {
+        clients: nextClients,
+        vehicles: nextVehicles,
+        appointments,
+        notifications,
+      };
+    });
+
+    toast.success(
+      lang === 'en'
+        ? `Reservation ${code} submitted`
+        : `Reserva ${code} registrada correctamente`
+    );
+    return { ok: true, appointment };
+  },
+
+  clientCancelReservation: ({ appointmentId, motivo }) => {
+    const state = get();
+    const lang = state.config.idioma;
+    const apt = state.appointments.find((a) => a.id === appointmentId);
+    if (!apt) {
+      return { ok: false, error: lang === 'en' ? 'Reservation not found.' : 'Reserva no encontrada.' };
+    }
+    if (apt.estado === 'Cancelada' || apt.estado === 'Completada' || apt.estado === 'Atendida') {
+      return {
+        ok: false,
+        error:
+          lang === 'en'
+            ? 'This reservation can no longer be cancelled.'
+            : 'Esta reserva ya no se puede cancelar.',
+      };
+    }
+
+    const portalConfig = getEffectivePortalConfig(state.config);
+    const direct = canCancelDirectly(apt, portalConfig);
+    const cleanReason = motivo?.trim() || (lang === 'en' ? 'Requested from client portal' : 'Solicitada desde el portal de clientes');
+
+    const notification: NotificationItem = {
+      id: uid('not'),
+      titulo: direct
+        ? lang === 'en'
+          ? `Booking cancelled · ${apt.codigoReserva ?? ''}`
+          : `Reserva cancelada · ${apt.codigoReserva ?? ''}`
+        : lang === 'en'
+          ? `Cancellation requested · ${apt.codigoReserva ?? ''}`
+          : `Solicitud de cancelación · ${apt.codigoReserva ?? ''}`,
+      mensaje: cleanReason,
+      fecha: nowIsoDateTime(),
+      leida: false,
+      tipo: 'warning',
+      route: 'agenda',
+    };
+
+    set((s) => {
+      const appointments = s.appointments.map((a) =>
+        a.id === appointmentId
+          ? direct
+            ? {
+                ...a,
+                estado: 'Cancelada' as const,
+                solicitudCliente: undefined,
+                notas: a.notas ? `${a.notas}\n[Portal] ${cleanReason}` : `[Portal] ${cleanReason}`,
+              }
+            : {
+                ...a,
+                solicitudCliente: {
+                  tipo: 'cancelacion' as const,
+                  motivo: cleanReason,
+                  creadaEn: nowIsoDateTime(),
+                },
+              }
+          : a
+      );
+      const notifications = [notification, ...s.notifications];
+      persist({ ...s, appointments, notifications });
+      return { appointments, notifications };
+    });
+
+    toast.success(
+      direct
+        ? lang === 'en'
+          ? 'Reservation cancelled'
+          : 'Reserva cancelada correctamente'
+        : lang === 'en'
+          ? 'Cancellation request sent to the workshop'
+          : 'Solicitud de cancelación enviada al taller'
+    );
+    return { ok: true, mode: direct ? 'cancelled' : 'requested' };
+  },
+
+  clientRequestReschedule: ({ appointmentId, fecha, horaInicio, motivo }) => {
+    const state = get();
+    const lang = state.config.idioma;
+    const apt = state.appointments.find((a) => a.id === appointmentId);
+    if (!apt) {
+      return { ok: false, error: lang === 'en' ? 'Reservation not found.' : 'Reserva no encontrada.' };
+    }
+    const ids = apt.serviceIds?.length ? apt.serviceIds : [apt.serviceId];
+    const srvs = ids
+      .map((id) => state.services.find((s) => s.id === id))
+      .filter((s): s is ServiceItem => Boolean(s));
+    const specialties = Array.from(new Set(srvs.map((s) => s.especialidadRequerida)));
+    const portalConfig = getEffectivePortalConfig(state.config);
+
+    const slot = isSlotAvailable({
+      dateIso: fecha,
+      horaInicio,
+      durationMinutes: apt.duracionMinutos,
+      requiredSpecialties: specialties,
+      appointments: state.appointments,
+      mechanics: state.mechanics,
+      portalConfig,
+      excludeAppointmentId: apt.id,
+    });
+    if (!slot) {
+      return {
+        ok: false,
+        error:
+          lang === 'en'
+            ? 'Selected date/time is no longer available.'
+            : 'La nueva fecha u hora ya no está disponible.',
+      };
+    }
+
+    const updatedApt: Appointment = {
+      ...apt,
+      fecha,
+      horaInicio,
+      mecanicoId: slot.availableMechanicId,
+      estado: 'Reprogramada',
+      solicitudCliente: {
+        tipo: 'reprogramacion',
+        motivo: motivo?.trim() || undefined,
+        fechaSugerida: fecha,
+        horaSugerida: horaInicio,
+        creadaEn: nowIsoDateTime(),
+      },
+    };
+
+    const notification: NotificationItem = {
+      id: uid('not'),
+      titulo:
+        lang === 'en'
+          ? `Rescheduled online · ${apt.codigoReserva ?? ''}`
+          : `Cita reprogramada · ${apt.codigoReserva ?? ''}`,
+      mensaje: `${fecha} ${horaInicio}${motivo?.trim() ? ` · ${motivo.trim()}` : ''}`,
+      fecha: nowIsoDateTime(),
+      leida: false,
+      tipo: 'info',
+      route: 'agenda',
+    };
+
+    set((s) => {
+      const appointments = s.appointments.map((a) => (a.id === appointmentId ? updatedApt : a));
+      const notifications = [notification, ...s.notifications];
+      persist({ ...s, appointments, notifications });
+      return { appointments, notifications };
+    });
+
+    toast.success(
+      lang === 'en' ? 'Reservation rescheduled' : 'Reserva reprogramada correctamente'
+    );
+    return { ok: true, appointment: updatedApt };
+  },
+
+  resolveClientRequest: (appointmentId, accept) => {
+    const lang = get().config.idioma;
+    set((s) => {
+      const appointments = s.appointments.map((a) => {
+        if (a.id !== appointmentId || !a.solicitudCliente) return a;
+        const nextStatus =
+          accept && a.solicitudCliente.tipo === 'cancelacion'
+            ? ('Cancelada' as const)
+            : accept && a.solicitudCliente.tipo === 'reprogramacion'
+              ? ('Confirmada' as const)
+              : a.estado;
+        return { ...a, estado: nextStatus, solicitudCliente: undefined };
+      });
+      persist({ ...s, appointments });
+      return { appointments };
+    });
+    toast.success(lang === 'en' ? 'Client request updated' : 'Solicitud del cliente gestionada');
   },
 
   addQuote: (data) => {

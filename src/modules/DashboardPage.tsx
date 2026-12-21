@@ -10,6 +10,7 @@ import {
   AlertTriangle,
   Plus,
   ArrowRight,
+  Globe,
 } from 'lucide-react';
 import {
   ResponsiveContainer,
@@ -34,6 +35,7 @@ import {
   calculateOrdersByStatus,
   getLowStockProducts,
 } from '../utils/calculations';
+import { calculatePortalBookingStats } from '../utils/booking';
 import { toInputDate } from '../utils/format';
 import { KpiStat } from '../components/shared/KpiStat';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '../components/ui/card';
@@ -68,6 +70,11 @@ export function DashboardPage() {
   const metrics = React.useMemo(
     () => calculateDashboardMetrics({ workOrders, appointments, invoices, products, todayIso }),
     [workOrders, appointments, invoices, products, todayIso]
+  );
+
+  const portalStats = React.useMemo(
+    () => calculatePortalBookingStats(appointments),
+    [appointments]
   );
 
   const monthlyRevenue = React.useMemo(() => calculateMonthlyRevenue(invoices, new Date(), 6), [invoices]);
@@ -114,7 +121,13 @@ export function DashboardPage() {
   const upcomingAppointments = React.useMemo(
     () =>
       appointments
-        .filter((a) => a.fecha >= todayIso && a.estado !== 'Cancelada' && a.estado !== 'Completada')
+        .filter(
+          (a) =>
+            a.fecha >= todayIso &&
+            a.estado !== 'Cancelada' &&
+            a.estado !== 'Completada' &&
+            a.estado !== 'Atendida'
+        )
         .sort((a, b) => `${a.fecha} ${a.horaInicio}`.localeCompare(`${b.fecha} ${b.horaInicio}`))
         .slice(0, 5),
     [appointments, todayIso]
@@ -228,6 +241,56 @@ export function DashboardPage() {
           onClick={() => navigate('inventario')}
         />
       </div>
+
+      {/* Public Portal Bookings Summary */}
+      <Card>
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 px-5 py-4">
+          <div className="flex items-center gap-3 min-w-0">
+            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-md bg-blue-50 text-[#1D4ED8]">
+              <Globe className="h-5 w-5" />
+            </div>
+            <div className="min-w-0">
+              <p className="text-sm font-semibold text-slate-900">
+                {t.clientPortal.adminPortalCardTitle}
+              </p>
+              <div className="mt-0.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-slate-600 tabular-nums">
+                <span>
+                  {t.clientPortal.adminPortalReceived}:{' '}
+                  <strong className="text-slate-900">{portalStats.total}</strong>
+                </span>
+                <span aria-hidden="true" className="text-slate-300">·</span>
+                <span>
+                  {t.clientPortal.adminPortalPending}:{' '}
+                  <strong className={portalStats.pendientes > 0 ? 'text-amber-700' : 'text-slate-900'}>
+                    {portalStats.pendientes}
+                  </strong>
+                </span>
+                <span aria-hidden="true" className="text-slate-300">·</span>
+                <span>
+                  {t.clientPortal.adminPortalConfirmed}:{' '}
+                  <strong className="text-emerald-700">{portalStats.confirmadas}</strong>
+                </span>
+              </div>
+            </div>
+          </div>
+          <div className="flex items-center gap-2 shrink-0">
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => {
+                window.history.pushState({}, '', '/clientes');
+                window.dispatchEvent(new PopStateEvent('popstate'));
+              }}
+            >
+              {t.clientPortal.adminOpenClientPortal}
+            </Button>
+            <Button size="sm" onClick={() => navigate('agenda')}>
+              {t.nav.agenda}
+              <ArrowRight className="h-3.5 w-3.5" />
+            </Button>
+          </div>
+        </div>
+      </Card>
 
       {/* Primary Charts Row */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">

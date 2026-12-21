@@ -12,6 +12,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '../co
 import { Input, Label, Select, Textarea } from '../components/ui/controls';
 import { ConfirmDialog } from '../components/ui/feedback';
 import { cn } from '../utils/cn';
+import { getEffectivePortalConfig } from '../utils/booking';
 
 type ConfigFormValues = z.input<typeof configSchema>;
 
@@ -22,6 +23,8 @@ export function SettingsPage() {
   const { t, lang, setLanguage } = useI18n();
 
   const [resetOpen, setResetOpen] = React.useState(false);
+  const portalCfg = React.useMemo(() => getEffectivePortalConfig(config), [config]);
+  const [holidaysText, setHolidaysText] = React.useState(() => portalCfg.festivos.join(', '));
 
   const form = useForm<ConfigFormValues>({
     resolver: zodResolver(configSchema),
@@ -30,6 +33,7 @@ export function SettingsPage() {
 
   React.useEffect(() => {
     form.reset(config);
+    setHolidaysText(getEffectivePortalConfig(config).festivos.join(', '));
   }, [config]);
 
   const onSubmit = (values: ConfigFormValues) => {
@@ -224,6 +228,148 @@ export function SettingsPage() {
           </CardContent>
         </Card>
       </form>
+
+      {/* Online Booking & Availability Settings */}
+      <Card>
+        <CardHeader>
+          <div>
+            <CardTitle>{t.clientPortal.adminSettingsTitle}</CardTitle>
+            <CardDescription>{t.clientPortal.adminSettingsDesc}</CardDescription>
+          </div>
+        </CardHeader>
+        <CardContent className="space-y-4">
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
+            <div className="space-y-1.5">
+              <Label>{t.clientPortal.adminWeekdayOpen}</Label>
+              <Input
+                type="time"
+                value={portalCfg.horaAperturaSemana}
+                onChange={(e) =>
+                  updateConfig({
+                    portalConfig: { ...portalCfg, horaAperturaSemana: e.target.value },
+                  })
+                }
+              />
+            </div>
+            <div className="space-y-1.5">
+              <Label>{t.clientPortal.adminWeekdayClose}</Label>
+              <Input
+                type="time"
+                value={portalCfg.horaCierreSemana}
+                onChange={(e) =>
+                  updateConfig({
+                    portalConfig: { ...portalCfg, horaCierreSemana: e.target.value },
+                  })
+                }
+              />
+            </div>
+            <div className="space-y-1.5">
+              <Label>{t.clientPortal.adminSatOpen}</Label>
+              <Input
+                type="time"
+                value={portalCfg.horaAperturaSabado}
+                onChange={(e) =>
+                  updateConfig({
+                    portalConfig: { ...portalCfg, horaAperturaSabado: e.target.value },
+                  })
+                }
+              />
+            </div>
+            <div className="space-y-1.5">
+              <Label>{t.clientPortal.adminSatClose}</Label>
+              <Input
+                type="time"
+                value={portalCfg.horaCierreSabado}
+                onChange={(e) =>
+                  updateConfig({
+                    portalConfig: { ...portalCfg, horaCierreSabado: e.target.value },
+                  })
+                }
+              />
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+            <div className="space-y-1.5">
+              <Label>{t.clientPortal.adminCapacity}</Label>
+              <Input
+                type="number"
+                min={1}
+                max={20}
+                value={portalCfg.capacidadSimultanea}
+                onChange={(e) =>
+                  updateConfig({
+                    portalConfig: {
+                      ...portalCfg,
+                      capacidadSimultanea: Math.max(1, Number(e.target.value) || 1),
+                    },
+                  })
+                }
+              />
+            </div>
+            <div className="space-y-1.5">
+              <Label>{t.clientPortal.adminSlotStep}</Label>
+              <Select
+                value={String(portalCfg.intervaloSlotsMin)}
+                onChange={(e) =>
+                  updateConfig({
+                    portalConfig: { ...portalCfg, intervaloSlotsMin: Number(e.target.value) },
+                  })
+                }
+              >
+                <option value="15">15 min</option>
+                <option value="30">30 min</option>
+                <option value="45">45 min</option>
+                <option value="60">60 min</option>
+              </Select>
+            </div>
+            <div className="space-y-1.5">
+              <Label>{t.clientPortal.adminCancelHours}</Label>
+              <Input
+                type="number"
+                min={0}
+                max={168}
+                value={portalCfg.horasAntelacionCancelacion}
+                onChange={(e) =>
+                  updateConfig({
+                    portalConfig: {
+                      ...portalCfg,
+                      horasAntelacionCancelacion: Math.max(0, Number(e.target.value) || 0),
+                    },
+                  })
+                }
+              />
+            </div>
+          </div>
+
+          <div className="space-y-1.5">
+            <Label>{t.clientPortal.adminHolidays}</Label>
+            <div className="flex flex-col sm:flex-row gap-2">
+              <Input
+                value={holidaysText}
+                onChange={(e) => setHolidaysText(e.target.value)}
+                placeholder="2026-01-01, 2026-05-01, 2026-12-25"
+                className="font-mono text-xs"
+              />
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => {
+                  const list = holidaysText
+                    .split(',')
+                    .map((s) => s.trim())
+                    .filter((s) => /^\d{4}-\d{2}-\d{2}$/.test(s));
+                  updateConfig({ portalConfig: { ...portalCfg, festivos: list } });
+                  toast.success(t.settings.savedMsg);
+                }}
+              >
+                {t.common.save}
+              </Button>
+            </div>
+          </div>
+        </CardContent>
+      </Card>
 
       {/* Demo Data Reset */}
       <Card>

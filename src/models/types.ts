@@ -290,10 +290,24 @@ export interface WorkOrder {
 export type AppointmentStatus =
   | 'Pendiente de confirmación'
   | 'Confirmada'
+  | 'Reprogramada'
   | 'En recepción'
   | 'En servicio'
   | 'Completada'
+  | 'Atendida'
   | 'Cancelada';
+
+export type AppointmentOrigin = 'interno' | 'portal';
+
+export type PublicVehicleType = 'Turismo' | 'SUV' | 'Furgoneta' | 'Eléctrico / Híbrido' | 'Motocicleta';
+
+export interface AppointmentClientRequest {
+  tipo: 'cancelacion' | 'reprogramacion';
+  motivo?: string;
+  fechaSugerida?: string;
+  horaSugerida?: string;
+  creadaEn: string;
+}
 
 export interface Appointment {
   id: string;
@@ -301,12 +315,20 @@ export interface Appointment {
   vehicleId: string;
   mecanicoId: string;
   serviceId: string;
+  serviceIds?: string[];
   fecha: string; // YYYY-MM-DD
   horaInicio: string; // HH:mm
   duracionMinutos: number;
   estado: AppointmentStatus;
   motivo: string;
   notas?: string;
+  codigoReserva?: string;
+  origen?: AppointmentOrigin;
+  notasCliente?: string;
+  tipoVehiculo?: PublicVehicleType;
+  kilometrajeAprox?: number;
+  precioOrientativo?: number;
+  solicitudCliente?: AppointmentClientRequest;
 }
 
 export type QuoteStatus = 'Borrador' | 'Enviado' | 'Aprobado' | 'Rechazado' | 'Expirado';
@@ -376,6 +398,19 @@ export interface NotificationItem {
   targetId?: string;
 }
 
+export interface PublicPortalConfig {
+  diasLaborales: number[]; // 0=Dom..6=Sáb
+  horaAperturaSemana: string; // HH:mm
+  horaCierreSemana: string; // HH:mm
+  horaAperturaSabado: string; // HH:mm
+  horaCierreSabado: string; // HH:mm
+  intervaloSlotsMin: number;
+  capacidadSimultanea: number;
+  festivos: string[]; // YYYY-MM-DD[]
+  horasAntelacionCancelacion: number;
+  diasMaximosReserva: number;
+}
+
 export interface WorkshopConfig {
   nombre: string;
   razonSocial: string;
@@ -397,6 +432,7 @@ export interface WorkshopConfig {
   prefijoPresupuesto: string;
   prefijoFactura: string;
   notaPieDocumentos: string;
+  portalConfig?: PublicPortalConfig;
 }
 
 export interface WorkshopDataset {

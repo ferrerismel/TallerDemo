@@ -119,9 +119,11 @@ export const appointmentSchema = z.object({
   estado: z.enum([
     'Pendiente de confirmación',
     'Confirmada',
+    'Reprogramada',
     'En recepción',
     'En servicio',
     'Completada',
+    'Atendida',
     'Cancelada',
   ]),
   motivo: z.string().trim().min(3, 'Indica el motivo de la cita'),

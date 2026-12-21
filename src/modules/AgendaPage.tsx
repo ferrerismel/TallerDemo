@@ -14,13 +14,14 @@ import {
   subMonths,
 } from 'date-fns';
 import { es, enUS } from 'date-fns/locale';
-import { ChevronLeft, ChevronRight, Plus, ClipboardList, XCircle, Pencil } from 'lucide-react';
+import { ChevronLeft, ChevronRight, Plus, ClipboardList, XCircle, Pencil, CheckCircle2, Globe } from 'lucide-react';
 import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { z } from 'zod';
 import { useWorkshopStore } from '../store/useWorkshopStore';
 import { useI18n } from '../i18n/useI18n';
 import { appointmentSchema } from '../validations/schemas';
+import { calculatePortalBookingStats } from '../utils/booking';
 import type { Appointment, AppointmentStatus } from '../models/types';
 import { Button } from '../components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '../components/ui/card';
@@ -36,9 +37,11 @@ type AppointmentFormValues = z.input<typeof appointmentSchema>;
 const APPOINTMENT_STATUSES: AppointmentStatus[] = [
   'Pendiente de confirmación',
   'Confirmada',
+  'Reprogramada',
   'En recepción',
   'En servicio',
   'Completada',
+  'Atendida',
   'Cancelada',
 ];
 
@@ -52,21 +55,47 @@ export function AgendaPage() {
   const updateAppointment = useWorkshopStore((s) => s.updateAppointment);
   const cancelAppointment = useWorkshopStore((s) => s.cancelAppointment);
   const addWorkOrder = useWorkshopStore((s) => s.addWorkOrder);
+  const resolveClientRequest = useWorkshopStore((s) => s.resolveClientRequest);
   const navigate = useWorkshopStore((s) => s.navigate);
 
-  const { t, lang, tAppointmentStatus, tAvailability } = useI18n();
+  const { t, lang, money, tAppointmentStatus, tAvailability } = useI18n();
   const locale = lang === 'en' ? enUS : es;
 
   const [view, setView] = React.useState<CalendarView>('week');
   const [cursorDate, setCursorDate] = React.useState<Date>(new Date());
   const [mechanicFilter, setMechanicFilter] = React.useState<string>('all');
+  const [originFilter, setOriginFilter] = React.useState<'all' | 'portal' | 'interno'>('all');
   const [modalOpen, setModalOpen] = React.useState(false);
   const [editing, setEditing] = React.useState<Appointment | null>(null);
 
+  const portalStats = React.useMemo(
+    () => calculatePortalBookingStats(appointments),
+    [appointments]
+  );
+
+  const portalAppointments = React.useMemo(
+    () =>
+      appointments
+        .filter((a) => a.origen === 'portal' || Boolean(a.codigoReserva))
+        .sort((a, b) => {
+          const score = (st: AppointmentStatus) =>
+            st === 'Pendiente de confirmación' ? 0 : st === 'Reprogramada' ? 1 : st === 'Confirmada' ? 2 : 3;
+          const diff = score(a.estado) - score(b.estado);
+          return diff !== 0 ? diff : `${a.fecha} ${a.horaInicio}`.localeCompare(`${b.fecha} ${b.horaInicio}`);
+        }),
+    [appointments]
+  );
+
   const filtered = React.useMemo(
     () =>
-      appointments.filter((a) => mechanicFilter === 'all' || a.mecanicoId === mechanicFilter),
-    [appointments, mechanicFilter]
+      appointments.filter((a) => {
+        const mechOk = mechanicFilter === 'all' || a.mecanicoId === mechanicFilter;
+        const isPortal = a.origen === 'portal' || Boolean(a.codigoReserva);
+        const originOk =
+          originFilter === 'all' || (originFilter === 'portal' ? isPortal : !isPortal);
+        return mechOk && originOk;
+      }),
+    [appointments, mechanicFilter, originFilter]
   );
 
   const form = useForm<AppointmentFormValues>({
@@ -214,6 +243,131 @@ export function AgendaPage() {
         </Button>
       </div>
 
+      {/* Portal Reservations Queue */}
+      {portalAppointments.length > 0 && (
+        <Card>
+          <CardHeader>
+            <div className="flex items-center gap-2.5 min-w-0">
+              <Globe className="h-4 w-4 text-[#1D4ED8] shrink-0" />
+              <CardTitle className="truncate">{t.clientPortal.adminPortalCardTitle}</CardTitle>
+              <span className="text-xs text-slate-500 tabular-nums hidden sm:inline">
+                {portalStats.total} {t.clientPortal.adminPortalReceived.toLowerCase()} ·{' '}
+                {portalStats.pendientes} {t.clientPortal.adminPortalPending.toLowerCase()} ·{' '}
+                {portalStats.confirmadas} {t.clientPortal.adminPortalConfirmed.toLowerCase()}
+              </span>
+            </div>
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => {
+                window.history.pushState({}, '', '/clientes');
+                window.dispatchEvent(new PopStateEvent('popstate'));
+              }}
+            >
+              {t.clientPortal.adminOpenClientPortal}
+            </Button>
+          </CardHeader>
+          <CardContent className="p-0">
+            <div className="divide-y divide-slate-100 max-h-[280px] overflow-y-auto">
+              {portalAppointments.map((apt) => {
+                const cli = clients.find((c) => c.id === apt.clientId);
+                const veh = vehicles.find((v) => v.id === apt.vehicleId);
+                return (
+                  <div
+                    key={apt.id}
+                    className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 px-5 py-3 text-xs"
+                  >
+                    <div className="min-w-0 space-y-0.5">
+                      <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                        <span className="font-mono font-semibold text-[#0B1F3A] tabular-nums">
+                          {apt.codigoReserva}
+                        </span>
+                        <span aria-hidden="true" className="text-slate-300">·</span>
+                        <span className="font-medium text-slate-900 truncate">{apt.motivo}</span>
+                        <span aria-hidden="true" className="text-slate-300">·</span>
+                        <span className="text-slate-600 tabular-nums">
+                          {apt.fecha} {apt.horaInicio}
+                        </span>
+                      </div>
+                      <p className="text-slate-500 truncate">
+                        {cli ? `${cli.nombre} ${cli.apellidos}`.trim() : '—'}
+                        {cli?.telefono ? ` · ${cli.telefono}` : ''}
+                        {' · '}
+                        {veh ? `${veh.marca} ${veh.modelo} (${veh.matricula})` : '—'}
+                        {typeof apt.precioOrientativo === 'number'
+                          ? ` · ${money(apt.precioOrientativo)}`
+                          : ''}
+                      </p>
+                      {apt.solicitudCliente && (
+                        <div className="pt-1 flex flex-wrap items-center gap-2 text-amber-800">
+                          <span className="font-medium">
+                            {t.clientPortal.adminClientRequest}:{' '}
+                            {apt.solicitudCliente.tipo === 'cancelacion'
+                              ? t.clientPortal.requestCancelBtn
+                              : t.clientPortal.rescheduleBtn}
+                            {apt.solicitudCliente.motivo ? ` (${apt.solicitudCliente.motivo})` : ''}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => resolveClientRequest(apt.id, true)}
+                            className="font-semibold text-emerald-700 hover:underline cursor-pointer"
+                          >
+                            {t.clientPortal.adminAcceptRequest}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => resolveClientRequest(apt.id, false)}
+                            className="font-semibold text-slate-600 hover:underline cursor-pointer"
+                          >
+                            {t.clientPortal.adminDismissRequest}
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2 shrink-0">
+                      <StatusText
+                        label={tAppointmentStatus(apt.estado)}
+                        tone={orderStatusTone(apt.estado)}
+                        className="mr-1"
+                      />
+                      {(apt.estado === 'Pendiente de confirmación' || apt.estado === 'Reprogramada') && (
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          onClick={() => updateAppointment(apt.id, { estado: 'Confirmada' })}
+                        >
+                          <CheckCircle2 className="h-3.5 w-3.5 text-emerald-600" />
+                          {t.clientPortal.adminConfirmApt}
+                        </Button>
+                      )}
+                      {apt.estado === 'Confirmada' && (
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          onClick={() => updateAppointment(apt.id, { estado: 'Atendida' })}
+                        >
+                          {t.clientPortal.adminMarkAttended}
+                        </Button>
+                      )}
+                      <Button size="sm" variant="outline" onClick={() => openEdit(apt)}>
+                        <Pencil className="h-3.5 w-3.5" />
+                        {t.common.edit}
+                      </Button>
+                      {apt.estado !== 'Cancelada' && apt.estado !== 'Atendida' && apt.estado !== 'Completada' && (
+                        <Button size="sm" variant="secondary" onClick={() => handleConvertToOrder(apt)}>
+                          <ClipboardList className="h-3.5 w-3.5" />
+                          {t.agenda.createOrderFromApt}
+                        </Button>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </CardContent>
+        </Card>
+      )}
+
       {/* Controls */}
       <Card>
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 p-4 border-b border-slate-200">
@@ -231,6 +385,17 @@ export function AgendaPage() {
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            <Select
+              value={originFilter}
+              onChange={(e) => setOriginFilter(e.target.value as 'all' | 'portal' | 'interno')}
+              className="w-auto min-w-[140px] h-8 text-xs"
+              aria-label="Origen de cita"
+            >
+              <option value="all">{t.clientPortal.adminOriginAll}</option>
+              <option value="portal">{t.clientPortal.adminOriginPortal}</option>
+              <option value="interno">{t.clientPortal.adminOriginInternal}</option>
+            </Select>
+
             <Select
               value={mechanicFilter}
               onChange={(e) => setMechanicFilter(e.target.value)}
@@ -294,6 +459,11 @@ export function AgendaPage() {
                           </p>
                         </div>
                         <div className="min-w-0">
+                          {(apt.origen === 'portal' || apt.codigoReserva) && (
+                            <p className="text-[11px] font-medium text-[#1D4ED8] mb-0.5">
+                              {t.clientPortal.adminPortalTag} · <span className="font-mono">{apt.codigoReserva}</span>
+                            </p>
+                          )}
                           <p className="text-sm font-semibold text-slate-900 truncate">{apt.motivo}</p>
                           <p className="mt-0.5 text-xs text-slate-600">
                             {cli ? `${cli.nombre} ${cli.apellidos}`.trim() : '—'} ·{' '}
@@ -315,7 +485,7 @@ export function AgendaPage() {
                           <Pencil className="h-3.5 w-3.5" />
                           {t.common.edit}
                         </Button>
-                        {apt.estado !== 'Cancelada' && apt.estado !== 'Completada' && (
+                        {apt.estado !== 'Cancelada' && apt.estado !== 'Completada' && apt.estado !== 'Atendida' && (
                           <>
                             <Button
                               variant="secondary"
@@ -391,14 +561,21 @@ export function AgendaPage() {
                             'w-full rounded-md border p-2 text-left text-[11px] transition-colors cursor-pointer',
                             apt.estado === 'Cancelada'
                               ? 'border-red-200 bg-red-50/50 text-red-800 line-through opacity-75'
-                              : apt.estado === 'Completada'
+                              : apt.estado === 'Completada' || apt.estado === 'Atendida'
                                 ? 'border-emerald-200 bg-emerald-50/50 text-emerald-900'
-                                : 'border-slate-200 bg-white hover:border-blue-400'
+                                : apt.origen === 'portal'
+                                  ? 'border-blue-300 bg-blue-50/40 hover:border-blue-500'
+                                  : 'border-slate-200 bg-white hover:border-blue-400'
                           )}
                         >
                           <p className="font-mono font-semibold text-slate-900 tabular-nums">
                             {apt.horaInicio} · {apt.duracionMinutos}m
                           </p>
+                          {(apt.origen === 'portal' || apt.codigoReserva) && (
+                            <p className="text-[10px] font-medium text-[#1D4ED8] truncate">
+                              {t.clientPortal.adminPortalTag} · {apt.codigoReserva}
+                            </p>
+                          )}
                           <p className="mt-0.5 font-medium text-slate-800 line-clamp-1">
                             {apt.motivo}
                           </p>
@@ -466,7 +643,11 @@ export function AgendaPage() {
                             'block w-full truncate rounded px-1.5 py-0.5 text-left text-[10px] font-medium cursor-pointer',
                             apt.estado === 'Cancelada'
                               ? 'bg-red-50 text-red-700 line-through'
-                              : 'bg-blue-50 text-blue-800 hover:bg-blue-100'
+                              : apt.estado === 'Completada' || apt.estado === 'Atendida'
+                                ? 'bg-emerald-50 text-emerald-800 hover:bg-emerald-100'
+                                : apt.origen === 'portal' || apt.codigoReserva
+                                  ? 'bg-blue-50 text-blue-900 ring-1 ring-inset ring-blue-300 hover:bg-blue-100'
+                                  : 'bg-blue-50 text-blue-800 hover:bg-blue-100'
                           )}
                         >
                           {apt.horaInicio} {apt.motivo}
@@ -644,13 +825,36 @@ export function AgendaPage() {
             </div>
           </div>
 
+          {editing && (editing.origen === 'portal' || editing.codigoReserva) && (
+            <div className="rounded-md border border-blue-200 bg-blue-50/60 px-3.5 py-2.5 text-xs text-slate-700 space-y-1">
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-semibold text-[#0B1F3A]">
+                  {t.clientPortal.adminPortalTag} ·{' '}
+                  <span className="font-mono">{editing.codigoReserva}</span>
+                </span>
+                {typeof editing.precioOrientativo === 'number' && (
+                  <span className="font-medium tabular-nums">{money(editing.precioOrientativo)}</span>
+                )}
+              </div>
+              {editing.notasCliente && (
+                <p className="text-slate-600">{editing.notasCliente}</p>
+              )}
+              {editing.tipoVehiculo && (
+                <p className="text-[11px] text-slate-500">
+                  {editing.tipoVehiculo}
+                  {editing.kilometrajeAprox ? ` · ${editing.kilometrajeAprox} km` : ''}
+                </p>
+              )}
+            </div>
+          )}
+
           <div className="space-y-1.5">
             <Label htmlFor="apt-notes">{t.common.notes}</Label>
             <Textarea id="apt-notes" rows={2} {...form.register('notas')} />
           </div>
 
           <div className="flex items-center justify-between pt-2 border-t border-slate-100">
-            <div>
+            <div className="flex items-center gap-2">
               {editing && editing.estado !== 'Cancelada' && (
                 <Button
                   type="button"
@@ -661,7 +865,7 @@ export function AgendaPage() {
                     setModalOpen(false);
                   }}
                 >
-                  {t.agenda.cancelAppointment}
+                  {t.clientPortal.adminRejectApt}
                 </Button>
               )}
             </div>
